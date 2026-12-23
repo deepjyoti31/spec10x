@@ -13,7 +13,15 @@ from sqlalchemy.orm import selectinload
 
 from app.core.auth import get_scoped_user
 from app.core.database import get_db
-from app.models import Interview, Signal, SourceType, Theme, ThemeStatus, User
+from app.models import (
+    Interview,
+    Signal,
+    SourceType,
+    Theme,
+    ThemeMergeSuggestion,
+    ThemeStatus,
+    User,
+)
 from app.schemas import (
     BoardThemeCardResponse,
     ThemeExplorerCardResponse,
@@ -26,6 +34,7 @@ from app.schemas import (
     ThemeExplorerSummaryResponse,
     ThemeMergeRequest,
     ThemeMergeResultResponse,
+    ThemeMergeSuggestionResponse,
     ThemeResponse,
     ThemeTrendsPageResponse,
     ThemeUpdate,
@@ -46,6 +55,12 @@ from app.services.signals import (
     serialize_impact_breakdown,
     serialize_score_change,
     serialize_theme_trend,
+)
+from app.services.synthesis import merge_theme_names
+from app.services.theme_grouping import (
+    list_merge_suggestions,
+    needs_merge_check,
+    request_merge_check,
 )
 
 router = APIRouter(prefix="/api/themes", tags=["Themes"])
@@ -572,6 +587,39 @@ async def get_theme_trends(
     )
 
 
+@router.get("/merge-suggestions", response_model=list[ThemeMergeSuggestionResponse])
+async def get_merge_suggestions(
+    current_user: User = Depends(get_scoped_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """Pairs of themes that seem to be the same problem. Accept one with the
+    normal merge endpoint. If the themes changed since the last check, a new one
+    is queued and its results show up on a later request."""
+    if await needs_merge_check(db, user=current_user):
+        await request_merge_check(current_user.id, delay=timedelta(seconds=5))
+    return await list_merge_suggestions(db, user_id=current_user.id)
+
+
+@router.post("/merge-suggestions/{suggestion_id}/dismiss", status_code=204)
+async def dismiss_merge_suggestion(
+    suggestion_id: uuid.UUID,
+    current_user: User = Depends(get_scoped_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """Keep the two themes apart. This pair is not suggested again."""
+    result = await db.execute(
+        select(ThemeMergeSuggestion).where(
+            ThemeMergeSuggestion.id == suggestion_id,
+            ThemeMergeSuggestion.user_id == current_user.id,
+        )
+    )
+    suggestion = result.scalar_one_or_none()
+    if suggestion is None:
+        raise HTTPException(status_code=404, detail="Suggestion not found")
+    suggestion.is_dismissed = True
+    await db.flush()
+
+
 @router.get("/{theme_id}", response_model=ThemeDetailResponse)
 async def get_theme(
     theme_id: uuid.UUID,
@@ -730,6 +778,7 @@ async def merge_theme(
     ):
         target_theme.last_new_activity = source_theme.last_new_activity
 
+    await merge_theme_names(db, source=source_theme, target=target_theme)
     await db.flush()
     await db.delete(source_theme)
     await db.flush()

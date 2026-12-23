@@ -40,7 +40,7 @@ flows additionally need Google Cloud **Vertex AI** access (Gemini):
 | interview transcription & insight extraction | connector sync & CSV import |
 | Ask (grounded Q&A over interviews) | feed, themes, board, trends |
 | spec generation & task breakdown | review workflow, roadmap, outcomes |
-| product-context fingerprinting | team workspaces, GitHub Issues export, MCP reads |
+| product-context fingerprinting, theme merge suggestions | team workspaces, GitHub Issues export, MCP reads |
 
 To enable them: set `GCP_PROJECT_ID`/`GCP_LOCATION` in `backend/.env` and
 authenticate with `gcloud auth application-default login` (or a service account
@@ -193,6 +193,17 @@ no interview refers to, and then delete them:
 cd backend
 python -m app.scripts.clean_orphaned_files            # only lists them
 python -m app.scripts.clean_orphaned_files --delete
+```
+
+### Checking the AI's judgment on themes
+
+Spec10x suggests merging themes that describe the same problem under different
+names. To see how well your configured model does that, run it on examples with
+known answers. It makes one model call and stores nothing:
+
+```bash
+cd backend
+python -m app.scripts.check_theme_grouping
 ```
 
 ## Testing

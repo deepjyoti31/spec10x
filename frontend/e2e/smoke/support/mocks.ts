@@ -3,9 +3,11 @@ import type { Page, Route } from '@playwright/test';
 import {
   BOARD_THEMES,
   DATA_SOURCES,
+  EXPLORER_THEMES,
   FEED_DETAILS,
   FEED_SIGNALS,
   HOME_DASHBOARD,
+  MERGE_SUGGESTION,
   SOURCE_CONNECTIONS,
   SPEC_APPROVED_DETAIL,
   SPEC_EXPORT_BUNDLE,
@@ -41,6 +43,9 @@ export async function mockApi(
   page: Page,
   options: { feedSignals?: typeof FEED_SIGNALS } = {}
 ): Promise<void> {
+  let explorerThemes = EXPLORER_THEMES;
+  let mergeSuggestions = [MERGE_SUGGESTION];
+
   await page.route('**/api/**', async (route) => {
     const request = route.request();
     const url = new URL(request.url());
@@ -61,6 +66,37 @@ export async function mockApi(
     if (path === '/api/survey-import/validate') return json(route, SURVEY_VALIDATION);
     if (path === '/api/survey-import/confirm') return json(route, SURVEY_CONFIRM);
     if (path === '/api/themes/board') return json(route, BOARD_THEMES);
+    if (path === '/api/themes/explorer') {
+      return json(route, {
+        summary: {
+          interviews_count: 3,
+          signals_count: 9,
+          active_themes_count: explorerThemes.length,
+        },
+        filters: { sort: 'urgency', sources: [], available_source_types: ['interview'] },
+        default_selected_theme_id: explorerThemes[0].id,
+        active_themes: explorerThemes,
+        previous_themes: [],
+        empty_reason: null,
+      });
+    }
+    if (path === '/api/themes/merge-suggestions') return json(route, mergeSuggestions);
+    if (path === `/api/themes/merge-suggestions/${MERGE_SUGGESTION.id}/dismiss`) {
+      mergeSuggestions = [];
+      return route.fulfill({ status: 204, headers: CORS_HEADERS });
+    }
+    if (path === `/api/themes/${MERGE_SUGGESTION.target.id}/merge`) {
+      const { source_theme_id: sourceId } = request.postDataJSON();
+      explorerThemes = explorerThemes.filter((theme) => theme.id !== sourceId);
+      mergeSuggestions = [];
+      return json(route, {
+        target_theme: explorerThemes[0],
+        merged_insight_count: 1,
+        merged_sub_theme_count: 0,
+      });
+    }
+    const explorerTheme = explorerThemes.find((theme) => path === `/api/themes/${theme.id}`);
+    if (explorerTheme) return json(route, explorerTheme);
 
     // Specs → tasks → outcomes (v1.1 full-loop smoke)
     if (path === '/api/specs/outcomes') return json(route, SPEC_OUTCOMES);

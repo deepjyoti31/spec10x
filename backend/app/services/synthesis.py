@@ -17,7 +17,7 @@ from sqlalchemy import select, func, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models import (
-    Insight, Theme, SubTheme, ThemeStatus,
+    Insight, Theme, ThemeAlias, ThemeStatus,
 )
 
 logger = logging.getLogger(__name__)
@@ -150,82 +150,98 @@ async def synthesize_themes(
     stmt = select(Theme).where(Theme.user_id == user_id)
     result = await db.execute(stmt)
     existing_themes_list = result.scalars().all()
+    themes_by_id = {theme.id: theme for theme in existing_themes_list}
+    alias_result = await db.execute(select(ThemeAlias).where(ThemeAlias.user_id == user_id))
+    # Aliases first, so that a theme's own name wins over a merged one
     existing_themes: dict[str, Theme] = {
-        _normalize_theme_name(t.name): t
-        for t in existing_themes_list
+        alias.name_key: themes_by_id[alias.theme_id]
+        for alias in alias_result.scalars().all()
     }
+    existing_themes.update(
+        {_normalize_theme_name(theme.name): theme for theme in existing_themes_list}
+    )
 
-    themes_count = 0
-
+    # ── Step 4: Assign every group to a theme ──
+    # Several groups can end up in one theme (its own name and a merged one), so
+    # collect them before computing numbers. Otherwise the last group's count
+    # would replace the others'.
+    insights_by_theme: dict[uuid.UUID, list[Insight]] = defaultdict(list)
     for theme_key, group_insights in theme_groups.items():
-        # Use the most common theme suggestion as the display name
-        name_counts: dict[str, int] = defaultdict(int)
-        for ins in group_insights:
-            name_counts[ins.theme_suggestion] += 1
-        best_name = max(name_counts, key=name_counts.get)
-
-        # Count unique interviews (sources)
-        unique_interviews = set(ins.interview_id for ins in group_insights)
-        mention_count = len(group_insights)
-
-        # Calculate sentiment
-        sentiments = [ins.sentiment for ins in group_insights if ins.sentiment]
-        positive = sum(1 for s in sentiments if s == "positive") / max(len(sentiments), 1)
-        negative = sum(1 for s in sentiments if s == "negative") / max(len(sentiments), 1)
-        neutral = 1.0 - positive - negative
-
-        # Find matching existing theme (exact or fuzzy)
         matched_key = _find_matching_theme(theme_key, existing_themes)
-
         if matched_key:
-            # Update existing theme
             theme = existing_themes[matched_key]
-            theme.mention_count = mention_count
-            theme.sentiment_positive = round(positive, 2)
-            theme.sentiment_negative = round(negative, 2)
-            theme.sentiment_neutral = round(neutral, 2)
-            theme.last_new_activity = datetime.now(timezone.utc)
-            theme.status = ThemeStatus.active
-            # Register this group under the matched key for insight linking
-            existing_themes[theme_key] = theme
         else:
-            # Create new theme (even with 1 source)
+            # Create new theme (even with 1 source), named by its most common
+            # theme suggestion
+            name_counts: dict[str, int] = defaultdict(int)
+            for ins in group_insights:
+                name_counts[ins.theme_suggestion] += 1
             theme = Theme(
                 user_id=user_id,
-                name=best_name,
+                name=max(name_counts, key=name_counts.get),
                 description=_generate_theme_description(group_insights),
-                mention_count=mention_count,
-                sentiment_positive=round(positive, 2),
-                sentiment_negative=round(negative, 2),
-                sentiment_neutral=round(neutral, 2),
                 is_new=True,
-                last_new_activity=datetime.now(timezone.utc),
-                status=ThemeStatus.active,
             )
             db.add(theme)
             await db.flush()
-            existing_themes[theme_key] = theme
+            themes_by_id[theme.id] = theme
+        existing_themes[theme_key] = theme
+        insights_by_theme[theme.id].extend(group_insights)
 
-        # Link insights to this theme
-        for ins in group_insights:
-            ins.theme_id = existing_themes[theme_key].id
+    # ── Step 5: Update each theme from all of its insights ──
+    for theme_id, theme_insights in insights_by_theme.items():
+        theme = themes_by_id[theme_id]
+        sentiments = [ins.sentiment for ins in theme_insights if ins.sentiment]
+        positive = sentiments.count("positive") / max(len(sentiments), 1)
+        negative = sentiments.count("negative") / max(len(sentiments), 1)
 
-        themes_count += 1
+        theme.mention_count = len(theme_insights)
+        theme.sentiment_positive = round(positive, 2)
+        theme.sentiment_negative = round(negative, 2)
+        theme.sentiment_neutral = round(1.0 - positive - negative, 2)
+        theme.last_new_activity = datetime.now(timezone.utc)
+        theme.status = ThemeStatus.active
+        for ins in theme_insights:
+            ins.theme_id = theme_id
 
     # Mark themes that have no insights anymore as "previous"
-    active_theme_keys = set(theme_groups.keys())
-    for theme_key, theme in existing_themes.items():
-        if theme_key not in active_theme_keys:
-            # Only mark as previous if it wasn't just matched by a different key
-            if not any(
-                _find_matching_theme(ak, {theme_key: theme})
-                for ak in active_theme_keys
-            ):
-                theme.status = ThemeStatus.previous
+    for theme in existing_themes_list:
+        if theme.id in insights_by_theme:
+            continue
+        own_name = {_normalize_theme_name(theme.name): theme}
+        if not any(_find_matching_theme(key, own_name) for key in theme_groups):
+            theme.status = ThemeStatus.previous
 
+    themes_count = len(insights_by_theme)
     await db.flush()
     logger.info(f"Synthesis complete: {themes_count} active themes")
     return themes_count
+
+
+async def merge_theme_names(db: AsyncSession, *, source: Theme, target: Theme) -> None:
+    """Have `target` answer to `source`'s name, and to every name merged into
+    `source` before."""
+    result = await db.execute(
+        select(ThemeAlias).where(ThemeAlias.user_id == target.user_id)
+    )
+    aliases = {alias.name_key: alias for alias in result.scalars().all()}
+    for alias in aliases.values():
+        if alias.theme_id == source.id:
+            alias.theme_id = target.id
+
+    name_key = _normalize_theme_name(source.name)
+    if name_key in aliases:
+        aliases[name_key].theme_id = target.id
+    elif name_key != _normalize_theme_name(target.name):
+        db.add(
+            ThemeAlias(
+                user_id=target.user_id,
+                theme_id=target.id,
+                name=source.name,
+                name_key=name_key,
+            )
+        )
+    await db.flush()
 
 
 # ─── Normalization & Matching ────────────────────────────

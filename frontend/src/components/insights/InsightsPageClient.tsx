@@ -27,6 +27,7 @@ import {
   ThemeCard,
   ThemeDetailPanel,
 } from './InsightsWidgets';
+import { MergeSuggestions } from './MergeSuggestions';
 
 const LIVE_SOURCE_VALUES = LIVE_SOURCE_OPTIONS.map((option) => option.value);
 const VALID_SORTS: ThemeExplorerSort[] = ['urgency', 'frequency', 'sentiment', 'recency'];
@@ -371,6 +372,13 @@ export default function InsightsPageClient() {
             />
           ) : (
             <>
+              <MergeSuggestions
+                onMerged={() => {
+                  void refetch();
+                  setDetailRefreshKey((value) => value + 1);
+                }}
+              />
+
               <div className="grid grid-cols-1 xl:grid-cols-2 gap-4">
                 {visibleActiveThemes.map((theme) => (
                   <ThemeCard
