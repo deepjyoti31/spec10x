@@ -31,6 +31,11 @@ class Settings(BaseSettings):
     minio_secret_key: str = "minioadmin"
     minio_bucket: str = "spec10x-uploads"
     minio_use_ssl: bool = False
+    # Host the *browser* uses for signed URLs, when it differs from
+    # minio_endpoint (docker compose: the API reaches MinIO at minio:9000, the
+    # browser at localhost:9000). Empty means both use minio_endpoint.
+    minio_public_endpoint: str = ""
+    minio_region: str = "us-east-1"  # Only used to sign public-endpoint URLs
     gcs_bucket: str = "spec10x-uploads"
     gcp_service_account_email: str = ""
 
@@ -41,7 +46,7 @@ class Settings(BaseSettings):
     # GCP / Vertex AI
     gcp_project_id: str = ""
     gcp_location: str = "global"
-    gemini_model: str = "gemini-3.1-flash-lite-preview"  # Model for analysis + Q&A
+    gemini_model: str = "gemini-3.1-flash-lite"  # Model for analysis + Q&A
     google_application_credentials: str = ""  # Path to GCP service account JSON
 
     model_config = {

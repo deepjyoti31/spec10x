@@ -16,7 +16,7 @@ from app.core.auth import get_scoped_user
 from app.core.config import get_settings
 from app.core.database import get_db
 from app.core.jobs import enqueue_after_commit
-from app.core.storage import generate_upload_url
+from app.core.storage import generate_upload_url, is_user_storage_path
 from app.models import (
     User,
     Interview,
@@ -39,6 +39,7 @@ from app.schemas import (
     SpeakerUpdate,
     SpeakerResponse,
 )
+from app.services.file_deletion import schedule_file_deletion
 from app.services.interview_library import build_interview_library
 from app.services.signals import (
     cleanup_interview_native_signals,
@@ -119,6 +120,9 @@ async def _finalize_interview_deletion(
         db,
         interview_id=interview.id,
     )
+    schedule_file_deletion(
+        db, user_id=interview.user_id, storage_paths=[interview.storage_path]
+    )
     await db.delete(interview)
     await db.flush()
 
@@ -191,6 +195,14 @@ async def create_interview(
     Register an uploaded file and enqueue it for processing.
     Called after the frontend has uploaded the file to storage via signed URL.
     """
+    # The path comes back from the client. Processing reads this file and
+    # deleting the interview removes it, so it must be the caller's own.
+    if not is_user_storage_path(current_user.id, request.storage_path):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Invalid storage path. Request a new upload URL and try again.",
+        )
+
     # Check for duplicate file hash
     if request.file_hash:
         stmt = select(Interview).where(
@@ -425,7 +437,7 @@ async def delete_interview(
     current_user: User = Depends(get_scoped_user),
     db: AsyncSession = Depends(get_db),
 ):
-    """Delete an interview and cascade-delete its insights and chunks."""
+    """Delete an interview, its insights and chunks, and its uploaded file."""
     interview = await _load_owned_interview(
         db,
         interview_id=interview_id,
@@ -437,9 +449,6 @@ async def delete_interview(
 
     await _finalize_interview_deletion(db, interview=interview)
     await _refresh_after_interview_mutation(db, user_id=current_user.id)
-
-    # TODO: Delete file from storage
-    await db.flush()
 
 
 @router.post("/{interview_id}/reanalyze", response_model=InterviewResponse)

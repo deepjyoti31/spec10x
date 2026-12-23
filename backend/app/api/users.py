@@ -3,6 +3,8 @@ Spec10x Backend — Users API Routes
 """
 
 import logging
+import uuid
+
 from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy import delete, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -19,6 +21,7 @@ from app.schemas import (
     UserResponse, UserUpdateRequest,
     ProductContextUpdate, ProductContextResponse,
 )
+from app.services.file_deletion import schedule_file_deletion
 
 router = APIRouter(prefix="/api/users", tags=["Users"])
 logger = logging.getLogger(__name__)
@@ -101,6 +104,14 @@ async def update_me(
     return current_user
 
 
+async def _schedule_all_file_deletions(db: AsyncSession, user_id: uuid.UUID) -> None:
+    """Queue every uploaded file of this user for deletion after commit."""
+    result = await db.execute(
+        select(Interview.storage_path).where(Interview.user_id == user_id)
+    )
+    schedule_file_deletion(db, user_id=user_id, storage_paths=result.scalars().all())
+
+
 @router.delete("/me/data", status_code=status.HTTP_204_NO_CONTENT)
 async def delete_my_data(
     current_user: User = Depends(get_current_user),
@@ -109,7 +120,7 @@ async def delete_my_data(
     """
     Delete all ingested data for the current user but keep integration connections intact.
 
-    Deleted: interviews, themes, insights, specs (they quote customer evidence),
+    Deleted: interviews and their uploaded files, themes, insights, specs (they quote customer evidence),
              ask conversations, signals, source items, and sync run history
              (so the next sync performs a clean backfill).
     Kept:    SourceConnection records — the user can re-sync or disconnect from the
@@ -167,6 +178,7 @@ async def delete_my_data(
             )
 
         # ── Wipe interview-side data ───────────────────────────────────────────
+        await _schedule_all_file_deletions(db, current_user.id)
         await db.execute(delete(Interview).where(Interview.user_id == current_user.id))
         await db.execute(delete(Theme).where(Theme.user_id == current_user.id))
         await db.execute(delete(Insight).where(Insight.user_id == current_user.id))
@@ -190,16 +202,12 @@ async def delete_my_account(
 ):
     """
     Delete the current user account and all associated data.
-    Also removes the user from Firebase Auth.
+    Also removes the user's uploaded files, and the user from Firebase Auth.
     """
     user_id = current_user.id  # read before any rollback expires the instance
+    firebase_uid = current_user.firebase_uid
     try:
-        # Remove from Firebase Auth
-        try:
-            firebase_auth.delete_user(current_user.firebase_uid)
-        except Exception as e:
-            logger.warning(f"Failed to delete Firebase user {current_user.firebase_uid}: {e}")
-
+        await _schedule_all_file_deletions(db, user_id)
         # Delete from DB (cascades will handle related data)
         await db.delete(current_user)
         await db.commit()
@@ -207,3 +215,10 @@ async def delete_my_account(
         await db.rollback()
         logger.error(f"Error deleting user account for {user_id}: {e}")
         raise HTTPException(status_code=500, detail="Failed to delete user account")
+
+    # Firebase goes last. Removing it first would, if the database delete then
+    # failed, leave the data behind with its email free to be registered again.
+    try:
+        firebase_auth.delete_user(firebase_uid)
+    except Exception as e:
+        logger.warning(f"Failed to delete Firebase user {firebase_uid}: {e}")

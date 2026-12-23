@@ -58,11 +58,11 @@ def _extract_plaintext(file_path: str) -> str:
 
 
 def _extract_pdf(file_path: str) -> str:
-    """Extract text from .pdf files using PyPDF2."""
+    """Extract text from .pdf files using pypdf."""
     try:
-        from PyPDF2 import PdfReader
+        from pypdf import PdfReader
     except ImportError:
-        logger.error("PyPDF2 not installed — pip install PyPDF2")
+        logger.error("pypdf not installed: pip install pypdf")
         raise
 
     reader = PdfReader(file_path)

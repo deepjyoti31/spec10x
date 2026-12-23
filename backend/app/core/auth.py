@@ -31,6 +31,10 @@ security = HTTPBearer()
 # Firebase Admin SDK — initialized lazily
 _firebase_app = None
 
+# Value shipped in older .env.example files. Treated as "not configured", the
+# same way the frontend treats its placeholder API key.
+_FIREBASE_PROJECT_PLACEHOLDER = "your-firebase-project-id"
+
 
 def _init_firebase():
     """Initialize Firebase Admin SDK (called once on first auth request)."""
@@ -39,7 +43,7 @@ def _init_firebase():
         return
 
     # Skip initialization if Firebase is not configured
-    if not settings.firebase_project_id:
+    if settings.firebase_project_id in ("", _FIREBASE_PROJECT_PLACEHOLDER):
         logger.info("Firebase not configured — running in dev mode (mock auth)")
         return
 
@@ -95,6 +99,75 @@ def verify_firebase_token(token: str) -> Optional[dict]:
         return None
 
 
+async def get_or_create_user_from_claims(db: AsyncSession, claims: dict) -> User:
+    """
+    Return the database user for verified token claims, creating it on first
+    login. Concurrent first requests are resolved by re-reading after the
+    IntegrityError.
+
+    An existing account is matched by email (and re-linked to the new Firebase
+    UID) only when the token says the address was verified. Anyone can mint a
+    token for an address they do not own, so an unverified email must never
+    reach another person's account.
+    """
+    firebase_uid = claims.get("uid", "")
+    email = claims.get("email", "")
+    name = claims.get("name", "")
+
+    result = await db.execute(select(User).where(User.firebase_uid == firebase_uid))
+    user = result.scalar_one_or_none()
+    if user is not None:
+        return user
+
+    try:
+        user = User(
+            firebase_uid=firebase_uid,
+            email=email,
+            name=name or email.split("@")[0],
+            avatar_url=claims.get("picture"),
+        )
+        db.add(user)
+        await db.flush()
+        logger.info(f"Created new user: {email} ({firebase_uid})")
+        return user
+    except IntegrityError:
+        await db.rollback()
+
+    # Another request already created this user.
+    result = await db.execute(select(User).where(User.firebase_uid == firebase_uid))
+    user = result.scalar_one_or_none()
+    if user is not None:
+        return user
+
+    # The email belongs to an account with a different Firebase UID, e.g. the
+    # person re-registered with Firebase.
+    if email:
+        result = await db.execute(select(User).where(User.email == email))
+        user = result.scalar_one_or_none()
+    if user is None:
+        logger.error(f"User creation failed for {email}")
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Failed to create user account. Please try again.",
+        )
+    if claims.get("email_verified") is not True:
+        logger.warning(
+            f"Refused to link Firebase UID {firebase_uid} to existing user "
+            f"{user.id}: email not verified"
+        )
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Verify your email address, then sign in again.",
+        )
+
+    user.firebase_uid = firebase_uid
+    user.name = name or user.name
+    user.avatar_url = claims.get("picture") or user.avatar_url
+    await db.flush()
+    logger.info(f"Updated firebase_uid for existing user: {email}")
+    return user
+
+
 async def get_current_user(
     credentials: HTTPAuthorizationCredentials = Depends(security),
     db: AsyncSession = Depends(get_db),
@@ -102,11 +175,9 @@ async def get_current_user(
     """
     FastAPI dependency — extracts and verifies the Firebase JWT from the
     Authorization header, then returns the corresponding User from the database.
-    Creates the user on first login. Handles concurrent request race conditions
-    gracefully via IntegrityError catch-and-retry.
+    Creates the user on first login.
     """
-    token = credentials.credentials
-    claims = verify_firebase_token(token)
+    claims = verify_firebase_token(credentials.credentials)
 
     if claims is None:
         raise HTTPException(
@@ -115,59 +186,7 @@ async def get_current_user(
             headers={"WWW-Authenticate": "Bearer"},
         )
 
-    firebase_uid = claims.get("uid", "")
-    email = claims.get("email", "")
-    name = claims.get("name", "")
-
-    # Find existing user or create a new one
-    stmt = select(User).where(User.firebase_uid == firebase_uid)
-    result = await db.execute(stmt)
-    user = result.scalar_one_or_none()
-
-    if user is None:
-        try:
-            user = User(
-                firebase_uid=firebase_uid,
-                email=email,
-                name=name or email.split("@")[0],
-                avatar_url=claims.get("picture"),
-            )
-            db.add(user)
-            await db.flush()
-            logger.info(f"Created new user: {email} ({firebase_uid})")
-        except IntegrityError:
-            # Another request already created this user — roll back and re-query
-            await db.rollback()
-
-            # Try by firebase_uid first
-            stmt = select(User).where(User.firebase_uid == firebase_uid)
-            result = await db.execute(stmt)
-            user = result.scalar_one_or_none()
-
-            # If not found by firebase_uid, try by email (user may have
-            # re-registered with Firebase, getting a new UID)
-            if user is None and email:
-                stmt = select(User).where(User.email == email)
-                result = await db.execute(stmt)
-                user = result.scalar_one_or_none()
-                if user:
-                    # Update firebase_uid to match the new Firebase account
-                    user.firebase_uid = firebase_uid
-                    user.name = name or user.name
-                    user.avatar_url = claims.get("picture") or user.avatar_url
-                    await db.flush()
-                    logger.info(f"Updated firebase_uid for existing user: {email}")
-
-            if user is None:
-                logger.error(f"User creation failed for {email}")
-                raise HTTPException(
-                    status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-                    detail="Failed to create user account. Please try again.",
-                )
-            else:
-                logger.info(f"Race condition resolved — found existing user: {email}")
-
-    return user
+    return await get_or_create_user_from_claims(db, claims)
 
 
 async def get_verified_email_user(

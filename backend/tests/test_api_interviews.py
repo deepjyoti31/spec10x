@@ -24,7 +24,7 @@ from app.models import (
 )
 from app.services.signals import sync_interview_signals_for_interview
 from app.services.sources import get_or_create_default_workspace
-from tests.conftest import AUTH_HEADER, create_test_interview
+from tests.conftest import AUTH_HEADER, create_test_interview, issue_storage_path
 
 
 class TestUploadUrl:
@@ -69,7 +69,7 @@ class TestCreateInterview:
                 "filename": "second.txt",
                 "file_type": "txt",
                 "file_size_bytes": 600,
-                "storage_path": f"test/{uuid.uuid4()}/second.txt",
+                "storage_path": await issue_storage_path(client, "second.txt"),
                 "file_hash": unique_hash,
             },
             headers=AUTH_HEADER,

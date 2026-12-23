@@ -4,10 +4,13 @@ Spec10x Backend — Auth API Routes
 
 from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy import select
-from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.auth import verify_firebase_token, get_current_user
+from app.core.auth import (
+    get_current_user,
+    get_or_create_user_from_claims,
+    verify_firebase_token,
+)
 from app.core.database import get_db
 from app.models import User
 from app.schemas import AuthVerifyRequest, UserResponse
@@ -40,45 +43,7 @@ async def verify_token(
             detail="Invalid or expired token",
         )
 
-    firebase_uid = claims.get("uid", "")
-    email = claims.get("email", "")
-    name = claims.get("name", "")
-
-    # Find existing user by firebase_uid
-    stmt = select(User).where(User.firebase_uid == firebase_uid)
-    result = await db.execute(stmt)
-    user = result.scalar_one_or_none()
-
-    if user is None:
-        # Try to create new user — handle race condition if concurrent
-        # request already created them (duplicate email/firebase_uid)
-        try:
-            user = User(
-                firebase_uid=firebase_uid,
-                email=email,
-                name=name or email.split("@")[0],
-                avatar_url=claims.get("picture"),
-            )
-            db.add(user)
-            await db.flush()
-        except IntegrityError:
-            await db.rollback()
-            # Re-fetch — the other request already created this user
-            stmt = select(User).where(User.firebase_uid == firebase_uid)
-            result = await db.execute(stmt)
-            user = result.scalar_one_or_none()
-            if user is None:
-                # Try by email as fallback
-                stmt = select(User).where(User.email == email)
-                result = await db.execute(stmt)
-                user = result.scalar_one_or_none()
-            if user is None:
-                raise HTTPException(
-                    status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-                    detail="Failed to create user account",
-                )
-
-    return user
+    return await get_or_create_user_from_claims(db, claims)
 
 
 @router.post("/check-email", response_model=EmailCheckResponse)
