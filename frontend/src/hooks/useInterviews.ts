@@ -96,6 +96,18 @@ function buildUploadContentType(file: File, extension: SupportedInterviewFileTyp
   return file.type || FILE_TYPE_BY_EXTENSION[extension];
 }
 
+// Hashing reads the whole file into memory. Above this size (long recordings)
+// that costs more than the occasional duplicate, so the check is skipped.
+const MAX_HASHED_BYTES = 200 * 1024 * 1024;
+
+/** SHA-256 used to detect duplicates, or undefined when it cannot be computed. */
+async function hashFile(file: File): Promise<string | undefined> {
+  // crypto.subtle only exists on https:// and localhost.
+  if (!globalThis.crypto?.subtle || file.size > MAX_HASHED_BYTES) return undefined;
+  const digest = await crypto.subtle.digest('SHA-256', await file.arrayBuffer());
+  return Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, '0')).join('');
+}
+
 async function uploadFileToSignedUrl(uploadUrl: string, file: File, contentType: string) {
   const response = await fetch(uploadUrl, {
     method: 'PUT',
@@ -195,10 +207,12 @@ export function useInterviews(filters: UseInterviewsOptions): UseInterviewsRetur
 
           try {
             const contentType = buildUploadContentType(file, extension);
+            const fileHash = await hashFile(file);
             const uploadUrl = await api.getUploadUrl(token, {
               filename: file.name,
               content_type: contentType,
               file_size_bytes: file.size,
+              file_hash: fileHash,
             });
 
             await uploadFileToSignedUrl(uploadUrl.upload_url, file, contentType);
@@ -208,6 +222,7 @@ export function useInterviews(filters: UseInterviewsOptions): UseInterviewsRetur
               file_type: extension,
               file_size_bytes: file.size,
               storage_path: uploadUrl.storage_path,
+              file_hash: fileHash,
             });
             createdIds.push(interview.id);
           } catch (err) {

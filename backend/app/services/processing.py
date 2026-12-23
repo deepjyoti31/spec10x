@@ -5,6 +5,7 @@ Main pipeline: download file → extract text → analyze → embed → synthesi
 Runs as an arq background job.
 """
 
+import asyncio
 import logging
 import tempfile
 import os
@@ -86,7 +87,11 @@ async def process_interview(interview_id: str) -> dict:
                 logger.debug(f"Calling text extraction service for {interview.file_type} file.")
 
                 from app.services.extraction import extract_text
-                transcript = extract_text(local_path, interview.file_type)
+                # Extraction and the model calls below block for seconds to
+                # minutes. In a thread, the worker's other jobs keep running.
+                transcript = await asyncio.to_thread(
+                    extract_text, local_path, interview.file_type
+                )
                 logger.info(f"✅ Extracted {len(transcript)} characters")
                 logger.debug(f"Transcript extracted, length: {len(transcript)}")
 
@@ -123,7 +128,8 @@ async def process_interview(interview_id: str) -> dict:
             )
 
             from app.services.analysis import analyze_transcript
-            analysis_result = analyze_transcript(
+            analysis_result = await asyncio.to_thread(
+                analyze_transcript,
                 transcript,
                 existing_themes=existing_theme_names if existing_theme_names else None,
                 product_context=product_context,
@@ -154,7 +160,7 @@ async def process_interview(interview_id: str) -> dict:
             else:
                 # Generate embeddings
                 logger.info(f"Generating embeddings for {len(chunks)} chunks...")
-                embeddings = _real_embeddings(chunks)
+                embeddings = await asyncio.to_thread(_real_embeddings, chunks)
 
                 # Store chunks in DB
                 logger.info(f"Storing chunks in database for interview {interview.id}")
@@ -191,12 +197,6 @@ async def process_interview(interview_id: str) -> dict:
 
             # ── Step 6: Mark done ──
             logger.info(f"Step 6: Finalizing interview {interview_id}")
-            await _update_status(
-                db, interview, InterviewStatus.done,
-                user_id,
-                f"Complete: {insights_count} insights, {themes_count} themes",
-            )
-
             from app.models import Notification
             success_notification = Notification(
                 user_id=interview.user_id,
@@ -205,7 +205,12 @@ async def process_interview(interview_id: str) -> dict:
             )
             db.add(success_notification)
 
-            await db.commit()
+            # Commits, so the results and the notification appear together.
+            await _update_status(
+                db, interview, InterviewStatus.done,
+                user_id,
+                f"Complete: {insights_count} insights, {themes_count} themes",
+            )
 
             logger.info(f"🚀 Processing pipeline FINISHED for interview {interview_id}")
 
@@ -266,13 +271,16 @@ async def _download_file(interview: Interview) -> str:
     tmp.close()
 
     try:
-        download_file(
+        await asyncio.to_thread(
+            download_file,
             object_name=interview.storage_path,
             local_path=tmp.name,
         )
     except Exception:
         _cleanup(tmp.name)
         raise
+    # The size sent at upload time was only the client's claim.
+    interview.file_size_bytes = os.path.getsize(tmp.name)
     logger.info(f"Downloaded {interview.filename} to {tmp.name}")
     return tmp.name
 
@@ -284,9 +292,10 @@ async def _update_status(
     user_id: str,
     message: str,
 ) -> None:
-    """Update interview status in DB and publish to Redis."""
+    """Update interview status in DB and publish to Redis. Commits: otherwise
+    everyone else, a page reload included, sees "queued" until processing ends."""
     interview.status = status
-    await db.flush()
+    await db.commit()
     await publish_status(
         user_id, str(interview.id), status.value, message,
     )
@@ -334,6 +343,12 @@ async def _save_analysis_results(
                 "not customer feedback"
             )
             interviewer_count += 1
+        elif not insight_data.quote_verified:
+            provenance_label = "review_recommended"
+            provenance_reason = (
+                "This quote was not found in the transcript, so it may not be "
+                "what the customer said. Specs will not cite it."
+            )
         else:
             provenance_label = "high_confidence"
             provenance_reason = None
@@ -348,7 +363,7 @@ async def _save_analysis_results(
             quote_end_index=insight_data.quote_end,
             speaker_id=speaker_map.get(insight_data.speaker),
             confidence=insight_data.confidence,
-            is_flagged=insight_data.confidence < 0.7,
+            is_flagged=insight_data.confidence < 0.7 or not insight_data.quote_verified,
             theme_suggestion=insight_data.theme_suggestion,
             sentiment=insight_data.sentiment,
             provenance_label=provenance_label,

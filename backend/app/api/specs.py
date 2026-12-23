@@ -38,7 +38,7 @@ from app.services.signals import (
     ensure_signal_consistency,
     get_workspace_signals,
 )
-from app.services.spec_generation import generate_spec_for_theme
+from app.services.spec_generation import build_spec_evidence, generate_spec_for_theme
 from app.services.task_breakdown import (
     TaskGenerationError,
     generate_tasks_for_spec,
@@ -115,6 +115,9 @@ async def _get_theme_signals(
         for signal in workspace_signals
         if _parse_theme_match_id(signal.metadata_json) == theme.id
     ]
+    # Generation takes seconds. Commit any refreshed theme matches first, so
+    # their row locks do not hold up everyone else's page loads meanwhile.
+    await db.commit()
     return workspace.id, theme_signals
 
 
@@ -159,7 +162,7 @@ async def create_spec(
     workspace_id, theme_signals = await _get_theme_signals(
         db, user_id=current_user.id, theme=theme
     )
-    if not theme_signals:
+    if not build_spec_evidence(theme_signals):
         raise HTTPException(
             status_code=422,
             detail="This theme has no supporting evidence yet — add interviews or sync sources before generating a spec.",
@@ -304,7 +307,7 @@ async def regenerate_spec(
     _, theme_signals = await _get_theme_signals(
         db, user_id=current_user.id, theme=theme
     )
-    if not theme_signals:
+    if not build_spec_evidence(theme_signals):
         raise HTTPException(
             status_code=422,
             detail="This theme has no supporting evidence anymore, so the spec cannot be regenerated.",

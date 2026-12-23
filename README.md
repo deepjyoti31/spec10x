@@ -43,8 +43,17 @@ flows additionally need Google Cloud **Vertex AI** access (Gemini):
 | product-context fingerprinting | team workspaces, GitHub Issues export, MCP reads |
 
 To enable them: set `GCP_PROJECT_ID`/`GCP_LOCATION` in `backend/.env` and
-authenticate (`gcloud auth application-default login` locally, or a service
-account in deployment).
+authenticate with `gcloud auth application-default login` (or a service account
+in deployment). Docker Compose reads the same `backend/.env`, but also needs to
+be told where the credentials file is:
+
+```bash
+export GCP_CREDENTIALS_FILE="$HOME/.config/gcloud/application_default_credentials.json"
+docker compose --profile app up -d
+```
+
+Transcribing audio and video also needs `ffmpeg` where the worker runs. The
+worker image includes it; from source, install it yourself.
 
 ## The loop
 
@@ -111,7 +120,7 @@ the configuration lives in your environment, never in the database.
 | Cache / Queue | Redis 7 + arq |
 | Storage | MinIO locally, Google Cloud Storage in deployed environments |
 | Auth | Firebase Authentication with local dev fallback |
-| AI | Vertex AI: Gemini, Chirp 3, `gemini-embedding-001` |
+| AI | Vertex AI: Gemini, `gemini-embedding-001` |
 | Agent handoff | Markdown bundle, GitHub Issues export, MCP (stdio) |
 | Deployment | Cloud Run (guides in `Documentation/releases/`) |
 
@@ -173,6 +182,17 @@ Frontend (terminal 3):
 cd frontend
 npm install
 npm run dev
+```
+
+### Cleaning up old uploads
+
+Deleting an interview once left its uploaded file in storage. To find files that
+no interview refers to, and then delete them:
+
+```bash
+cd backend
+python -m app.scripts.clean_orphaned_files            # only lists them
+python -m app.scripts.clean_orphaned_files --delete
 ```
 
 ## Testing

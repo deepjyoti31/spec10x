@@ -77,11 +77,12 @@ jobs:
           cache: pip
           cache-dependency-path: backend/requirements.txt
 
-      - name: Install system libraries (weasyprint)
+      - name: Install system libraries (weasyprint, ffmpeg)
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            libpango-1.0-0 libpangocairo-1.0-0 libgdk-pixbuf-2.0-0 libcairo2
+            libpango-1.0-0 libpangocairo-1.0-0 libgdk-pixbuf-2.0-0 libcairo2 \
+            ffmpeg
 
       - name: Install Python dependencies
         working-directory: backend
@@ -93,10 +94,9 @@ jobs:
           psql "postgresql://spec10x:spec10x_local@localhost:5432/spec10x_ci" \
             -c "CREATE EXTENSION IF NOT EXISTS vector"
 
+      # Uses the app's own DATABASE_URL, the way docker compose does.
       - name: Migrate (fresh database, full chain)
         working-directory: backend
-        env:
-          DATABASE_URL: ${{ env.DATABASE_URL_SYNC }}
         run: alembic upgrade head
 
       - name: Run backend suite

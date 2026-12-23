@@ -13,16 +13,43 @@ from dataclasses import dataclass, field
 from google import genai
 from google.genai import types
 
-from sqlalchemy import select, or_, text
+from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import get_settings
 from app.models import (
-    TranscriptChunk, Interview, Insight, AskConversation, AskMessage,
+    Interview, AskConversation, AskMessage,
     MessageRole,
 )
+from app.services.quotes import QuoteLocator
 
 logger = logging.getLogger(__name__)
+
+# Earlier messages sent along with a follow-up: three exchanges, shortened.
+HISTORY_MESSAGES = 6
+HISTORY_MESSAGE_CHARS = 1500
+
+ANSWER_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "answer": {"type": "string", "description": "The answer, in markdown"},
+        "citations": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "properties": {
+                    "excerpt": {"type": "integer", "description": "Excerpt number"},
+                    "quote": {
+                        "type": "string",
+                        "description": "Exact words from that excerpt",
+                    },
+                },
+                "required": ["excerpt", "quote"],
+            },
+        },
+    },
+    "required": ["answer", "citations"],
+}
 
 
 @dataclass
@@ -75,6 +102,8 @@ async def ask_question(
     else:
         conversation = await _create_conversation(db, user_id, question)
 
+    history = await _recent_messages(db, conversation.id)
+
     # Save user message
     user_msg = AskMessage(
         conversation_id=conversation.id,
@@ -85,7 +114,7 @@ async def ask_question(
     await db.flush()
 
     # Generate answer
-    response = await _real_answer(db, user_id, question)
+    response = await _real_answer(db, user_id, question, history)
 
     # Save assistant message
     assistant_msg = AskMessage(
@@ -128,20 +157,86 @@ async def _create_conversation(
 
 
 
+async def _recent_messages(
+    db: AsyncSession, conversation_id: uuid.UUID
+) -> list[AskMessage]:
+    """The last few messages of a conversation, oldest first."""
+    result = await db.execute(
+        select(AskMessage)
+        .where(AskMessage.conversation_id == conversation_id)
+        .order_by(AskMessage.created_at.desc())
+        .limit(HISTORY_MESSAGES)
+    )
+    return list(reversed(result.scalars().all()))
+
+
+def _search_text(question: str, history: list[AskMessage]) -> str:
+    """What to search for. "What about on mobile?" finds nothing useful alone,
+    so a follow-up is searched together with the question before it."""
+    previous = [msg.content for msg in history if msg.role == MessageRole.user]
+    return f"{previous[-1]}\n{question}" if previous else question
+
+
+def _format_history(history: list[AskMessage]) -> str:
+    if not history:
+        return ""
+    lines = [
+        f"{'User' if msg.role == MessageRole.user else 'You'}: "
+        f"{msg.content[:HISTORY_MESSAGE_CHARS]}"
+        for msg in history
+    ]
+    return "## Conversation So Far\n" + "\n".join(lines) + "\n\n"
+
+
+def _build_citations(
+    raw_citations, rows: list, interview_names: dict[uuid.UUID, str]
+) -> list[Citation]:
+    """Turn the model's citations into links to stored excerpts. Numbers that
+    match no excerpt are dropped, and so is wording that is not in the excerpt:
+    the excerpt's own opening is shown instead."""
+    citations: list[Citation] = []
+    seen: set[tuple[int, str]] = set()
+    for raw in raw_citations or []:
+        try:
+            number = int(raw.get("excerpt"))
+        except (AttributeError, TypeError, ValueError):
+            continue
+        if not 1 <= number <= len(rows):
+            continue
+        row = rows[number - 1]
+        location = QuoteLocator(row.content).locate(str(raw.get("quote") or ""))
+        if location:
+            quote = row.content[slice(*location)]
+        else:
+            quote = row.content[:200] + ("..." if len(row.content) > 200 else "")
+        if (number, quote) in seen:
+            continue
+        seen.add((number, quote))
+        citations.append(
+            Citation(
+                interview_id=str(row.interview_id),
+                interview_filename=interview_names.get(row.interview_id, "Unknown"),
+                quote=quote,
+                chunk_id=str(row.id),
+            )
+        )
+    return citations
+
+
 async def _real_answer(
     db: AsyncSession,
     user_id: uuid.UUID,
     question: str,
+    history: list[AskMessage],
 ) -> AskResponse:
     """
     Real Q&A using vector similarity search + Gemini.
 
     Pipeline:
-        1. Embed the question using text-embedding-004 (RETRIEVAL_QUERY)
+        1. Embed the question (with the previous one, for follow-ups)
         2. Find top-K similar transcript chunks via pgvector cosine distance
-        3. Build a context prompt with the relevant chunks
-        4. Send to Gemini for a contextual answer
-        5. Parse citations and return
+        3. Send them to Gemini as numbered excerpts, with the conversation
+        4. Return the answer with the excerpts Gemini says it used
     """
     settings = get_settings()
     client = genai.Client(
@@ -155,7 +250,7 @@ async def _real_answer(
         emb_response = await asyncio.to_thread(
             client.models.embed_content,
             model="gemini-embedding-001",
-            contents=question,
+            contents=_search_text(question, history),
             config=types.EmbedContentConfig(task_type="RETRIEVAL_QUERY", output_dimensionality=768)
         )
         if not emb_response.embeddings:
@@ -189,27 +284,22 @@ async def _real_answer(
                 answer="I couldn't find relevant information in your interviews to answer this question.",
             )
 
-        # Step 3: Build context from chunks
-        interview_ids = set()
-        context_parts = []
-        for row in rows:
-            interview_ids.add(row.interview_id)
-            context_parts.append(f"[Source: Interview {row.interview_id}]\n{row.content}\n")
+        names_result = await db.execute(
+            select(Interview.id, Interview.filename).where(
+                Interview.id.in_({row.interview_id for row in rows})
+            )
+        )
+        interview_names = {row.id: row.filename for row in names_result.all()}
 
-        context = "\n---\n".join(context_parts)
-
-        # Get interview filenames
-        interview_names = {}
-        if interview_ids:
-            stmt = select(Interview).where(Interview.id.in_(list(interview_ids)))
-            res = await db.execute(stmt)
-            for interview in res.scalars().all():
-                interview_names[interview.id] = interview.filename
-
-        # Step 4: Call Vertex AI for answer
+        # Step 3: Ask with numbered excerpts, so citations map back to rows
+        excerpts = "\n---\n".join(
+            f"[{number}] ({interview_names.get(row.interview_id, 'Unknown')})\n{row.content}"
+            for number, row in enumerate(rows, start=1)
+        )
         prompt = (
+            f"{_format_history(history)}"
             f"## User Question\n{question}\n\n"
-            f"## Interview Excerpts\n{context}\n\n"
+            f"## Interview Excerpts\n{excerpts}\n\n"
             f"Answer the question based on these excerpts. "
             f"Use bullet points and bold key findings."
         )
@@ -220,33 +310,30 @@ async def _real_answer(
             contents=prompt,
             config=types.GenerateContentConfig(
                 temperature=0.3,
-                max_output_tokens=1500,
+                max_output_tokens=8192,
+                response_mime_type="application/json",
+                response_schema=ANSWER_SCHEMA,
                 system_instruction=(
                     "You are a product research analyst. Answer the user's question "
-                    "based ONLY on the interview transcript excerpts provided below. "
-                    "Cite specific quotes from the excerpts to support your answer. "
-                    "If the excerpts don't contain relevant information, say so honestly. "
-                    "Format your response in clear markdown."
+                    "based ONLY on the numbered interview transcript excerpts provided. "
+                    "Use the conversation so far only to understand what the question "
+                    "refers to, never as evidence. "
+                    "If the excerpts don't contain relevant information, say so honestly "
+                    "and return no citations. "
+                    "Write the answer in clear markdown without excerpt numbers. "
+                    "In citations, list each excerpt that supports the answer, with the "
+                    "exact words from it that do."
                 ),
             )
         )
 
-        answer = response.text
+        data = json.loads(response.text)
+        answer = (data.get("answer") or "").strip()
+        if not answer:
+            raise ValueError("Model returned an empty answer")
 
-        # Step 5: Build citations from the chunks used
-        citations = []
-        seen_interviews = set()
-        for row in rows[:5]:
-            if row.interview_id not in seen_interviews:
-                seen_interviews.add(row.interview_id)
-                citations.append(Citation(
-                    interview_id=str(row.interview_id),
-                    interview_filename=interview_names.get(
-                        row.interview_id, "Unknown"
-                    ),
-                    quote=row.content[:200] + "...",
-                    chunk_id=str(row.id),
-                ))
+        # Step 4: Keep only citations that point at real excerpts
+        citations = _build_citations(data.get("citations"), rows, interview_names)
 
         # Generate follow-up suggestions using Gemini
         followups = await _ai_suggest_followups(client, question, answer, settings)

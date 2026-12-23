@@ -10,12 +10,15 @@ This module owns:
 
 from __future__ import annotations
 
+import hashlib
+import re
 import uuid
 from dataclasses import dataclass
 from datetime import date, datetime, time, timedelta, timezone
+from functools import lru_cache
 from typing import Any
 
-from sqlalchemy import delete, select
+from sqlalchemy import delete, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
@@ -36,16 +39,21 @@ from app.models import (
     Workspace,
 )
 from app.services.sources import get_or_create_default_workspace, upsert_source_item
-from app.services.synthesis import _normalize_theme_name, similarity_reaching
+from app.services.synthesis import _normalize_theme_name, _similarity
 
 
 NATIVE_PROVIDER = "native_upload"
 THEME_MATCH_THRESHOLD = 0.82
+# Part of the match fingerprint: raising it re-matches every workspace once.
+THEME_MATCHER_VERSION = "deterministic_v2"
 
 IMPACT_FREQUENCY_WEIGHT = 40.0
 IMPACT_NEGATIVE_WEIGHT = 25.0
 IMPACT_RECENCY_WEIGHT = 20.0
 IMPACT_SOURCE_DIVERSITY_WEIGHT = 15.0
+# Source types needed for full diversity points. There are four types, so the
+# count is capped: without the cap a score could exceed 100.
+IMPACT_FULL_DIVERSITY_SOURCES = 3
 
 SOURCE_TYPE_LABELS = {
     SourceType.interview: "Interview",
@@ -133,6 +141,14 @@ async def _get_workspace_owner_user_id(
     return workspace.owner_user_id
 
 
+@lru_cache(maxsize=8192)
+def _parse_uuid(value: str) -> uuid.UUID | None:
+    try:
+        return uuid.UUID(value)
+    except ValueError:
+        return None
+
+
 def _parse_theme_match_id(metadata_json: dict[str, Any] | None) -> uuid.UUID | None:
     if not metadata_json:
         return None
@@ -142,10 +158,18 @@ def _parse_theme_match_id(metadata_json: dict[str, Any] | None) -> uuid.UUID | N
     theme_id = theme_match.get("theme_id")
     if not theme_id:
         return None
-    try:
-        return uuid.UUID(str(theme_id))
-    except (TypeError, ValueError):
-        return None
+    return _parse_uuid(str(theme_id))
+
+
+def group_signals_by_theme(signals: list[Signal]) -> dict[uuid.UUID, list[Signal]]:
+    """Signals per matched theme, in input order. Group once and pass each theme
+    its own list, instead of scanning the whole workspace for every theme."""
+    grouped: dict[uuid.UUID, list[Signal]] = {}
+    for signal in signals:
+        theme_id = _parse_theme_match_id(signal.metadata_json)
+        if theme_id is not None:
+            grouped.setdefault(theme_id, []).append(signal)
+    return grouped
 
 
 def _merge_theme_match_metadata(
@@ -231,11 +255,40 @@ def _normalized_signal_candidates(signal: Signal | NormalizedSignal) -> list[str
     return normalized
 
 
+@dataclass(slots=True)
+class _PreparedTheme:
+    theme: Theme
+    name: str
+    pattern: re.Pattern[str]
+
+
+def _prepare_themes(themes: list[Theme]) -> list[_PreparedTheme]:
+    """Per-theme work that is the same for every signal, done once."""
+    prepared = []
+    for theme in sorted(themes, key=lambda item: (-item.mention_count, item.name.lower())):
+        name = _normalize_theme_name(theme.name)
+        if name:
+            # Whole words, allowing a common ending: "export" is in "exporting",
+            # but "ui" is not in "build".
+            pattern = re.compile(
+                rf"(?<!\w){re.escape(name)}(?:s|es|d|ed|ing|er|ers)?(?!\w)"
+            )
+            prepared.append(_PreparedTheme(theme, name, pattern))
+    return prepared
+
+
 def match_signal_to_themes(
     signal: Signal | NormalizedSignal,
     themes: list[Theme],
 ) -> ThemeMatchResult:
-    if not themes:
+    return _match_prepared(signal, _prepare_themes(themes))
+
+
+def _match_prepared(
+    signal: Signal | NormalizedSignal,
+    prepared_themes: list[_PreparedTheme],
+) -> ThemeMatchResult:
+    if not prepared_themes:
         return ThemeMatchResult(None, None, None)
 
     candidates = _normalized_signal_candidates(signal)
@@ -246,24 +299,15 @@ def match_signal_to_themes(
     best_score = 0.0
     best_theme_name = ""
 
-    for theme in sorted(themes, key=lambda item: (-item.mention_count, item.name.lower())):
-        theme_name = _normalize_theme_name(theme.name)
-        if not theme_name:
-            continue
-
+    for prepared in prepared_themes:
+        theme, theme_name = prepared.theme, prepared.name
         theme_best_score = 0.0
         for candidate in candidates:
-            if not candidate:
-                continue
-            if theme_name in candidate:
+            # The plain substring test is much faster and rules most out.
+            if theme_name in candidate and prepared.pattern.search(candidate):
                 theme_best_score = 1.0
                 break
-            # Scores below the threshold never decide the match (see below),
-            # so hopeless comparisons are skipped from string lengths alone.
-            theme_best_score = max(
-                theme_best_score,
-                similarity_reaching(theme_name, candidate, THEME_MATCH_THRESHOLD),
-            )
+            theme_best_score = max(theme_best_score, _similarity(theme_name, candidate))
 
         if theme_best_score > best_score:
             best_theme = theme
@@ -297,7 +341,7 @@ def match_signal_to_themes(
 
     return ThemeMatchResult(
         theme_id=best_theme.id,
-        strategy="deterministic_v1",
+        strategy=THEME_MATCHER_VERSION,
         score=best_score,
     )
 
@@ -316,7 +360,7 @@ async def upsert_external_signals(
             Theme.status == ThemeStatus.active,
         )
     )
-    active_themes = list(themes_result.scalars().all())
+    active_themes = _prepare_themes(list(themes_result.scalars().all()))
 
     created = 0
     updated = 0
@@ -337,7 +381,7 @@ async def upsert_external_signals(
         signal_result = await db.execute(signal_stmt)
         signal_row = signal_result.scalar_one_or_none()
 
-        theme_match = match_signal_to_themes(normalized, active_themes)
+        theme_match = _match_prepared(normalized, active_themes)
         metadata_json = _merge_theme_match_metadata(normalized.metadata_json, theme_match)
 
         if signal_row is None:
@@ -395,8 +439,39 @@ async def upsert_external_signals(
             signal_row.metadata_json = metadata_json
             signal_row.status = SignalStatus.active
 
+    if created or updated:
+        # These were matched against the themes as they were when this sync
+        # started. Have the next read check them against the current ones.
+        workspace = await db.get(Workspace, connection.workspace_id)
+        if workspace is not None:
+            workspace.theme_match_fingerprint = None
+
     await db.flush()
     return created, updated, unchanged
+
+
+async def _theme_match_fingerprint(
+    db: AsyncSession,
+    *,
+    workspace_id: uuid.UUID,
+    user_id: uuid.UUID,
+) -> str:
+    """Identifies everything external theme matches depend on: the matcher, the
+    active themes, and which external signals exist."""
+    themes = await db.execute(
+        select(Theme.id, Theme.name, Theme.mention_count)
+        .where(Theme.user_id == user_id, Theme.status == ThemeStatus.active)
+        .order_by(Theme.id)
+    )
+    signals = await db.execute(
+        select(func.count(), func.max(Signal.created_at)).where(
+            Signal.workspace_id == workspace_id,
+            Signal.status == SignalStatus.active,
+            Signal.provider != NATIVE_PROVIDER,
+        )
+    )
+    state = (THEME_MATCHER_VERSION, [tuple(row) for row in themes], tuple(signals.one()))
+    return hashlib.sha256(repr(state).encode("utf-8")).hexdigest()
 
 
 async def refresh_external_signal_theme_matches(
@@ -405,13 +480,18 @@ async def refresh_external_signal_theme_matches(
     user_id: uuid.UUID,
 ) -> int:
     workspace = await _get_default_workspace_for_user_id(db, user_id)
+    # Taken first: anything added while this runs changes the fingerprint, so
+    # the next read refreshes again instead of missing it.
+    fingerprint = await _theme_match_fingerprint(
+        db, workspace_id=workspace.id, user_id=user_id
+    )
     themes_result = await db.execute(
         select(Theme).where(
             Theme.user_id == user_id,
             Theme.status == ThemeStatus.active,
         )
     )
-    active_themes = list(themes_result.scalars().all())
+    active_themes = _prepare_themes(list(themes_result.scalars().all()))
 
     signals_result = await db.execute(
         select(Signal).where(
@@ -425,14 +505,23 @@ async def refresh_external_signal_theme_matches(
     changed = 0
     for signal in signals:
         before_theme_id = _parse_theme_match_id(signal.metadata_json)
-        match = match_signal_to_themes(signal, active_themes)
-        signal.metadata_json = _merge_theme_match_metadata(signal.metadata_json, match)
+        match = _match_prepared(signal, active_themes)
+        metadata_json = _merge_theme_match_metadata(signal.metadata_json, match)
+        if metadata_json != signal.metadata_json:
+            signal.metadata_json = metadata_json
         after_theme_id = _parse_theme_match_id(signal.metadata_json)
         if before_theme_id != after_theme_id:
             changed += 1
 
+    workspace.theme_match_fingerprint = fingerprint
     await db.flush()
     return changed
+
+
+def is_unverified_quote(insight: Insight) -> bool:
+    """The extracted quote was not found in the transcript and nobody has
+    cleared the flag since."""
+    return insight.provenance_label == "review_recommended" and insight.is_flagged
 
 
 async def sync_interview_signals_for_interview(
@@ -495,6 +584,7 @@ async def sync_interview_signals_for_interview(
                 "theme_suggestion": insight.theme_suggestion,
                 "speaker_label": speaker.speaker_label if speaker else None,
                 "speaker_name": speaker.name if speaker else None,
+                "quote_unverified": is_unverified_quote(insight) or None,
             },
             theme_match,
         )
@@ -613,7 +703,13 @@ async def ensure_signal_consistency(
 ) -> Workspace:
     workspace = await _get_default_workspace_for_user_id(db, user_id)
     await ensure_native_interview_signals(db, user_id=user_id)
-    await refresh_external_signal_theme_matches(db, user_id=user_id)
+    # Every page load comes through here. Re-matching every signal each time
+    # cost about a second per thousand, so only do it when something changed.
+    fingerprint = await _theme_match_fingerprint(
+        db, workspace_id=workspace.id, user_id=user_id
+    )
+    if workspace.theme_match_fingerprint != fingerprint:
+        await refresh_external_signal_theme_matches(db, user_id=user_id)
     return workspace
 
 
@@ -717,8 +813,14 @@ def calculate_impact_score(
     voice_count = len(voice_signals)
     frequency_score = min(voice_count, 10) / 10 * IMPACT_FREQUENCY_WEIGHT
 
-    negative_count = sum(1 for signal in voice_signals if signal.sentiment == "negative")
-    negative_ratio = negative_count / voice_count if voice_count else 0.0
+    # Support tickets arrive without a sentiment. Unknown is not "not negative":
+    # counting it in the ratio made a theme look calmer the more tickets it got.
+    known_sentiments = [signal.sentiment for signal in voice_signals if signal.sentiment]
+    negative_ratio = (
+        known_sentiments.count("negative") / len(known_sentiments)
+        if known_sentiments
+        else 0.0
+    )
     negative_score = negative_ratio * IMPACT_NEGATIVE_WEIGHT
 
     if voice_signals:
@@ -728,7 +830,11 @@ def calculate_impact_score(
         recency_score = 0.0
 
     distinct_source_types = len({signal.source_type for signal in themed_signals})
-    source_diversity_score = distinct_source_types / 3 * IMPACT_SOURCE_DIVERSITY_WEIGHT
+    source_diversity_score = (
+        min(distinct_source_types, IMPACT_FULL_DIVERSITY_SOURCES)
+        / IMPACT_FULL_DIVERSITY_SOURCES
+        * IMPACT_SOURCE_DIVERSITY_WEIGHT
+    )
 
     total = round(
         frequency_score + negative_score + recency_score + source_diversity_score,
@@ -871,8 +977,11 @@ def build_theme_score_map(
     themes: list[Theme],
     signals: list[Signal],
 ) -> dict[uuid.UUID, ImpactScoreResult]:
+    signals_by_theme = group_signals_by_theme(signals)
     return {
-        theme.id: calculate_impact_score(theme_id=theme.id, signals=signals)
+        theme.id: calculate_impact_score(
+            theme_id=theme.id, signals=signals_by_theme.get(theme.id, [])
+        )
         for theme in themes
     }
 
@@ -983,6 +1092,33 @@ def build_source_breakdown(signals: list[Signal]) -> list[dict[str, Any]]:
     ]
 
 
+def _signal_conditions(
+    *,
+    workspace_id: uuid.UUID,
+    source_filter: SourceType | None,
+    sentiment: str | None,
+    date_from: date | None,
+    date_to: date | None,
+) -> list:
+    conditions = [
+        Signal.workspace_id == workspace_id,
+        Signal.status == SignalStatus.active,
+    ]
+    if source_filter is not None:
+        conditions.append(Signal.source_type == source_filter)
+    if sentiment:
+        conditions.append(Signal.sentiment == sentiment)
+    if date_from is not None:
+        conditions.append(
+            Signal.occurred_at >= datetime.combine(date_from, time.min, tzinfo=timezone.utc)
+        )
+    if date_to is not None:
+        conditions.append(
+            Signal.occurred_at <= datetime.combine(date_to, time.max, tzinfo=timezone.utc)
+        )
+    return conditions
+
+
 async def get_workspace_signals(
     db: AsyncSession,
     *,
@@ -991,24 +1127,49 @@ async def get_workspace_signals(
     sentiment: str | None = None,
     date_from: date | None = None,
     date_to: date | None = None,
+    limit: int | None = None,
+    offset: int = 0,
 ) -> list[Signal]:
-    stmt = select(Signal).where(
-        Signal.workspace_id == workspace_id,
-        Signal.status == SignalStatus.active,
+    stmt = (
+        select(Signal)
+        .where(
+            *_signal_conditions(
+                workspace_id=workspace_id,
+                source_filter=source_filter,
+                sentiment=sentiment,
+                date_from=date_from,
+                date_to=date_to,
+            )
+        )
+        # The id makes the order total, so pages never overlap or skip rows.
+        .order_by(Signal.occurred_at.desc(), Signal.created_at.desc(), Signal.id)
+        .offset(offset)
+        .limit(limit)
     )
-    if source_filter is not None:
-        stmt = stmt.where(Signal.source_type == source_filter)
-    if sentiment:
-        stmt = stmt.where(Signal.sentiment == sentiment)
-    if date_from is not None:
-        stmt = stmt.where(
-            Signal.occurred_at >= datetime.combine(date_from, time.min, tzinfo=timezone.utc)
-        )
-    if date_to is not None:
-        stmt = stmt.where(
-            Signal.occurred_at <= datetime.combine(date_to, time.max, tzinfo=timezone.utc)
-        )
-
-    stmt = stmt.order_by(Signal.occurred_at.desc(), Signal.created_at.desc())
     result = await db.execute(stmt)
     return list(result.scalars().all())
+
+
+async def count_workspace_signals_by_source(
+    db: AsyncSession,
+    *,
+    workspace_id: uuid.UUID,
+    source_filter: SourceType | None = None,
+    sentiment: str | None = None,
+    date_from: date | None = None,
+    date_to: date | None = None,
+) -> dict[str, int]:
+    result = await db.execute(
+        select(Signal.source_type, func.count())
+        .where(
+            *_signal_conditions(
+                workspace_id=workspace_id,
+                source_filter=source_filter,
+                sentiment=sentiment,
+                date_from=date_from,
+                date_to=date_to,
+            )
+        )
+        .group_by(Signal.source_type)
+    )
+    return {source_type.value: count for source_type, count in result.all()}

@@ -39,6 +39,7 @@ from app.schemas import (
     SpeakerUpdate,
     SpeakerResponse,
 )
+from app.services.billing_limits import PlanAction, require_plan_capacity
 from app.services.file_deletion import schedule_file_deletion
 from app.services.interview_library import build_interview_library
 from app.services.signals import (
@@ -97,6 +98,24 @@ async def _load_owned_interview(
         )
     )
     return result.scalar_one_or_none()
+
+
+async def _reject_duplicate_file(
+    db: AsyncSession, *, user_id: uuid.UUID, file_hash: str | None
+) -> None:
+    if not file_hash:
+        return
+    result = await db.execute(
+        select(Interview.filename)
+        .where(Interview.user_id == user_id, Interview.file_hash == file_hash)
+        .limit(1)
+    )
+    filename = result.scalar_one_or_none()
+    if filename is not None:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=f"This file has already been uploaded as '{filename}'",
+        )
 
 
 async def _refresh_after_interview_mutation(
@@ -165,11 +184,18 @@ async def _prepare_interview_reanalysis(
 async def get_upload_url(
     request: UploadUrlRequest,
     current_user: User = Depends(get_scoped_user),
+    db: AsyncSession = Depends(get_db),
 ):
     """
     Get a pre-signed URL for direct file upload from the browser.
     Frontend uploads directly to MinIO/GCS — avoids backend bottleneck.
     """
+    # Checked before the upload, so nobody waits for one that gets refused
+    await _reject_duplicate_file(db, user_id=current_user.id, file_hash=request.file_hash)
+    await require_plan_capacity(
+        db, current_user, PlanAction.upload, file_size_bytes=request.file_size_bytes
+    )
+
     # Generate a unique storage path: user_id/uuid/filename
     file_id = str(uuid.uuid4())
     storage_path = f"{current_user.id}/{file_id}/{request.filename}"
@@ -203,19 +229,10 @@ async def create_interview(
             detail="Invalid storage path. Request a new upload URL and try again.",
         )
 
-    # Check for duplicate file hash
-    if request.file_hash:
-        stmt = select(Interview).where(
-            Interview.user_id == current_user.id,
-            Interview.file_hash == request.file_hash,
-        )
-        existing = await db.execute(stmt)
-        existing_interview = existing.scalar_one_or_none()
-        if existing_interview:
-            raise HTTPException(
-                status_code=status.HTTP_409_CONFLICT,
-                detail=f"This file has already been uploaded as '{existing_interview.filename}'",
-            )
+    await _reject_duplicate_file(db, user_id=current_user.id, file_hash=request.file_hash)
+    await require_plan_capacity(
+        db, current_user, PlanAction.upload, file_size_bytes=request.file_size_bytes
+    )
 
     interview = Interview(
         user_id=current_user.id,
@@ -239,7 +256,7 @@ async def create_interview(
 @router.get("", response_model=list[InterviewResponse])
 async def list_interviews(
     sort: str = Query("recent", pattern="^(recent|name|sentiment)$"),
-    status_filter: Optional[str] = Query(None, alias="status"),
+    status_filter: Optional[InterviewStatus] = Query(None, alias="status"),
     current_user: User = Depends(get_scoped_user),
     db: AsyncSession = Depends(get_db),
 ):

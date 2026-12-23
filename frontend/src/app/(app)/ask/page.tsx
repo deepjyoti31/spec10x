@@ -28,8 +28,8 @@ function citationToQuote(citation: AskCitation, index: number) {
         avatarBg: bg,
         avatarColor: color,
         name: citation.filename,
-        match: index === 0 ? 'Top match' : 'Evidence',
-        matchHighlight: index === 0,
+        match: 'Evidence',
+        matchHighlight: false,
         quote: citation.quote,
     };
 }

@@ -1,5 +1,6 @@
 import { expect, test } from '@playwright/test';
 
+import { FEED_SIGNALS } from './support/fixtures';
 import { mockApi } from './support/mocks';
 
 test.describe('Unified feed', () => {
@@ -44,5 +45,25 @@ test.describe('Unified feed', () => {
       page.getByText('Full evidence context for the Support signal', { exact: false })
     ).toBeVisible();
     await expect(page.getByRole('button', { name: /Open in Zendesk/ })).toBeVisible();
+  });
+
+  test('loads long feeds page by page and opens linked evidence', async ({ page }) => {
+    const feedSignals = Array.from({ length: 130 }, (_, index) => ({
+      ...FEED_SIGNALS[1],
+      id: `ticket-${index + 1}`,
+      title: `Ticket number ${index + 1}`,
+    }));
+    await mockApi(page, { feedSignals });
+
+    // An evidence link can point at a signal that is not on the first page.
+    await page.goto('/feed?signal=ticket-120');
+    await expect(page.getByText('Signals (130)')).toBeVisible();
+    await expect(page.getByText('Full text of ticket-120')).toBeVisible();
+    const last = page.getByRole('heading', { name: 'Ticket number 130', exact: true });
+    await expect(last).toHaveCount(0);
+
+    await page.getByRole('button', { name: 'Load more (100 of 130)' }).click();
+    await expect(last).toHaveCount(1);
+    await expect(page.getByRole('button', { name: /Load more/ })).toHaveCount(0);
   });
 });

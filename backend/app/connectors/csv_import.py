@@ -185,14 +185,19 @@ def _parse_nps_score(value: Any) -> int | None:
         return None
 
 
-def _build_external_id(row: dict[str, Any], row_index: int) -> str:
-    respondent_id = str(row.get("respondent_id", "") or "").strip()
-    if respondent_id:
-        return respondent_id
+def _parse_sentiment(value: Any) -> str | None:
+    """Lower-cased if it is a sentiment the scores understand, else None."""
+    text = str(value or "").strip().lower()
+    return text if text in {"positive", "negative", "neutral"} else None
 
+
+def _build_external_id(row: dict[str, Any], row_index: int) -> str:
+    # One respondent can have many rows (one per question, or per survey date),
+    # so their id alone would make later answers overwrite earlier ones.
+    respondent_id = str(row.get("respondent_id", "") or "").strip()
     fingerprint = "|".join(
         [
-            str(row_index),
+            respondent_id or str(row_index),
             str(row.get("submitted_at", "") or "").strip(),
             str(row.get("question", "") or "").strip(),
             str(row.get("response_text", "") or "").strip(),
@@ -201,7 +206,7 @@ def _build_external_id(row: dict[str, Any], row_index: int) -> str:
         ]
     )
     digest = hashlib.sha256(fingerprint.encode("utf-8")).hexdigest()[:24]
-    return f"csv-row-{digest}"
+    return f"{respondent_id[:200]}-{digest}" if respondent_id else f"csv-row-{digest}"
 
 
 # ── Connector ─────────────────────────────────────────────
@@ -295,7 +300,7 @@ class CSVImportConnector(BaseConnector):
                     occurred_at=occurred_at,
                     title=row.get("question", "Survey Response"),
                     content_text=row.get("response_text", ""),
-                    sentiment=row.get("sentiment"),
+                    sentiment=_parse_sentiment(row.get("sentiment")),
                     metadata_json=metadata if metadata else None,
                 )
             )

@@ -131,7 +131,7 @@ export default function PrivacyPage() {
                         <ul className="list-disc list-outside pl-5 space-y-2 text-[15px] text-[#B0B2BA]">
                             <li><strong className="text-[#F0F0F3]">Account data.</strong> Retained for as long as your account is active. If you delete your account, we will delete or anonymise your account data within 30 days, except where retention is required by law.</li>
                             <li><strong className="text-[#F0F0F3]">Uploaded content (interviews, audio, video, surveys).</strong> Retained for the duration of your subscription. You may delete individual files at any time via the dashboard. On account deletion, all uploaded content is permanently removed within 30 days.</li>
-                            <li><strong className="text-[#F0F0F3]">AI-generated outputs.</strong> Retained alongside the source content. Deleting a source file also deletes associated themes, briefs, and quotes.</li>
+                            <li><strong className="text-[#F0F0F3]">AI-generated outputs.</strong> Retained alongside the source content. Deleting an interview also deletes its uploaded file, its quotes, and its contribution to themes. Briefs you already generated keep the short evidence excerpts they cite until you delete the brief or all of your data.</li>
                             <li><strong className="text-[#F0F0F3]">Billing records.</strong> Retained for seven years to comply with financial and tax regulations.</li>
                             <li><strong className="text-[#F0F0F3]">Log data.</strong> Retained for 90 days for security and debugging purposes, then deleted or anonymised.</li>
                         </ul>

@@ -21,6 +21,7 @@ from app.schemas import (
     AskConversationResponse,
     AskMessageResponse,
 )
+from app.services.billing_limits import PlanAction, require_plan_capacity
 
 router = APIRouter(prefix="/api/ask", tags=["Ask Q&A"])
 settings = get_settings()
@@ -37,6 +38,8 @@ async def ask_question(
     Returns an answer with citations to source interviews.
     """
     from app.services.qa import ask_question as qa_ask
+
+    await require_plan_capacity(db, current_user, PlanAction.qa_query)
 
     response = await qa_ask(
         db=db,
@@ -121,7 +124,8 @@ async def get_conversation(
                 "id": str(msg.id),
                 "role": msg.role.value,
                 "content": msg.content,
-                "citations": msg.citations,
+                # Stored wrapped in an object; clients expect the plain list.
+                "citations": (msg.citations or {}).get("citations", []),
                 "created_at": msg.created_at.isoformat(),
             }
             for msg in sorted(conversation.messages, key=lambda m: m.created_at)

@@ -38,6 +38,7 @@ from app.services.signals import (
     calculate_score_change,
     calculate_theme_trend,
     ensure_signal_consistency,
+    group_signals_by_theme,
     get_workspace_signals,
     is_voice_signal,
     refresh_external_signal_theme_matches,
@@ -318,12 +319,10 @@ async def get_theme_board(
         score_map=score_map,
     )
 
+    signals_by_theme = group_signals_by_theme(workspace_signals)
     payload: list[dict] = []
     for theme in ordered_themes:
-        theme_signals = _get_theme_signals(
-            theme=theme,
-            workspace_signals=workspace_signals,
-        )
+        theme_signals = signals_by_theme.get(theme.id, [])
         theme_lookup = {theme.id: theme}
         evidence_preview = [
             serialize_feed_signal(signal, theme_lookup=theme_lookup)
@@ -342,10 +341,10 @@ async def get_theme_board(
         card_payload["source_breakdown"] = build_source_breakdown(theme_signals)
         card_payload["evidence_preview"] = evidence_preview
         card_payload["trend"] = serialize_theme_trend(
-            calculate_theme_trend(theme_id=theme.id, signals=workspace_signals)
+            calculate_theme_trend(theme_id=theme.id, signals=theme_signals)
         )
         card_payload["score_change"] = serialize_score_change(
-            calculate_score_change(theme_id=theme.id, signals=workspace_signals)
+            calculate_score_change(theme_id=theme.id, signals=theme_signals)
         )
         payload.append(card_payload)
 
@@ -531,18 +530,16 @@ async def get_theme_trends(
     # Rolling 7-day buckets ending now; oldest first
     bucket_starts = [now - week * (TRENDS_WEEKS - i) for i in range(TRENDS_WEEKS)]
 
-    voice_signals_by_theme: dict[uuid.UUID, list] = defaultdict(list)
-    for signal in workspace_signals:
-        theme_id = _parse_theme_match_id(signal.metadata_json)
-        if theme_id is not None and is_voice_signal(signal):
-            voice_signals_by_theme[theme_id].append(signal)
-
+    signals_by_theme = group_signals_by_theme(workspace_signals)
     score_map = build_theme_score_map(themes=themes, signals=workspace_signals)
 
     trend_themes = []
     for theme in themes:
         weekly_counts = [0] * TRENDS_WEEKS
-        for signal in voice_signals_by_theme.get(theme.id, []):
+        theme_signals = signals_by_theme.get(theme.id, [])
+        for signal in theme_signals:
+            if not is_voice_signal(signal):
+                continue
             occurred_at = signal.occurred_at
             if occurred_at.tzinfo is None:
                 occurred_at = occurred_at.replace(tzinfo=timezone.utc)
@@ -551,7 +548,7 @@ async def get_theme_trends(
                     weekly_counts[index] += 1
                     break
 
-        trend = calculate_theme_trend(theme_id=theme.id, signals=workspace_signals)
+        trend = calculate_theme_trend(theme_id=theme.id, signals=theme_signals)
         trend_themes.append(
             {
                 "id": theme.id,
