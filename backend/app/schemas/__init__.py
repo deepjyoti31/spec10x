@@ -309,6 +309,25 @@ class ThemeUpdate(BaseModel):
     comment: Optional[str] = None
 
 
+class ThemeMergeSuggestionThemeResponse(BaseModel):
+    id: uuid.UUID
+    name: str
+    mention_count: int
+
+    model_config = {"from_attributes": True}
+
+
+class ThemeMergeSuggestionResponse(BaseModel):
+    """Suggests merging `source` into `target`."""
+
+    id: uuid.UUID
+    reason: str
+    target: ThemeMergeSuggestionThemeResponse
+    source: ThemeMergeSuggestionThemeResponse
+    # Its specs lose their outcome readout if it is merged away
+    source_has_specs: bool
+
+
 class ThemeMergeRequest(BaseModel):
     source_theme_id: uuid.UUID
 

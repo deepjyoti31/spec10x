@@ -52,6 +52,20 @@ async def delete_stored_files_job(ctx: dict, storage_paths: list[str]) -> dict:
     return {"deleted": len(storage_paths) - len(failed), "failed": len(failed)}
 
 
+async def suggest_theme_merges_job(ctx: dict, user_id: str) -> dict:
+    """arq job: look for themes that mean the same thing."""
+    import uuid
+
+    from app.services.theme_grouping import refresh_merge_suggestions
+
+    checks = 0
+    # While this runs, new requests are dropped because the job already exists.
+    # Look again until the themes stopped changing, so none of those is missed.
+    while checks < 3 and await refresh_merge_suggestions(uuid.UUID(user_id)):
+        checks += 1
+    return {"checks": checks}
+
+
 async def scheduled_connector_sync(ctx: dict) -> dict:
     """Hourly cron — run an incremental sync for every connected
     API-token source (Fireflies, Zendesk). Keeps synced libraries
@@ -155,6 +169,8 @@ class WorkerSettings:
     functions = [
         process_interview_job,
         func(delete_stored_files_job, max_tries=FILE_DELETION_MAX_TRIES),
+        # No stored result: it would block the next request for the same job id.
+        func(suggest_theme_merges_job, keep_result=0),
     ]
 
     cron_jobs = [

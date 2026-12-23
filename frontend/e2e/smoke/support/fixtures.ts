@@ -485,3 +485,25 @@ export const SPEC_OUTCOMES = {
     },
   ],
 };
+
+// ── Insights explorer with one suggested merge ───────────────────────────────
+
+const EXPLORER_THEME_NAMES = ['Pricing Concerns', 'Too Expensive', 'Dark Mode'];
+
+export const EXPLORER_THEMES = EXPLORER_THEME_NAMES.map((name, index) => ({
+  ...boardTheme(`explorer-${index + 1}`, name, 'default', 80 - index * 10, FEED_SIGNALS[0]),
+  sentiment: { positive: 0, neutral: 0.2, negative: 0.8 },
+  source_chips: [{ source_type: 'interview', label: 'Interview', count: 3 }],
+  quote_previews: [],
+  sub_themes: [],
+  insights: [],
+  supporting_evidence: [],
+}));
+
+export const MERGE_SUGGESTION = {
+  id: 'suggestion-1',
+  reason: 'Both are about the price being too high',
+  target: { id: 'explorer-1', name: 'Pricing Concerns', mention_count: 5 },
+  source: { id: 'explorer-2', name: 'Too Expensive', mention_count: 1 },
+  source_has_specs: false,
+};

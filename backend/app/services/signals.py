@@ -34,6 +34,7 @@ from app.models import (
     SourceConnection,
     SourceType,
     Theme,
+    ThemeAlias,
     ThemeStatus,
     User,
     Workspace,
@@ -262,12 +263,18 @@ class _PreparedTheme:
     pattern: re.Pattern[str]
 
 
-def _prepare_themes(themes: list[Theme]) -> list[_PreparedTheme]:
-    """Per-theme work that is the same for every signal, done once."""
+def _prepare_themes(
+    themes: list[Theme],
+    aliases: dict[uuid.UUID, list[str]] | None = None,
+) -> list[_PreparedTheme]:
+    """Per-theme work that is the same for every signal, done once. A theme has
+    one entry for its own name and one for each name merged into it."""
     prepared = []
     for theme in sorted(themes, key=lambda item: (-item.mention_count, item.name.lower())):
-        name = _normalize_theme_name(theme.name)
-        if name:
+        for raw_name in [theme.name, *(aliases or {}).get(theme.id, [])]:
+            name = _normalize_theme_name(raw_name)
+            if not name:
+                continue
             # Whole words, allowing a common ending: "export" is in "exporting",
             # but "ui" is not in "build".
             pattern = re.compile(
@@ -346,6 +353,24 @@ def _match_prepared(
     )
 
 
+async def _load_match_themes(
+    db: AsyncSession, *, user_id: uuid.UUID
+) -> list[_PreparedTheme]:
+    themes = await db.execute(
+        select(Theme).where(
+            Theme.user_id == user_id,
+            Theme.status == ThemeStatus.active,
+        )
+    )
+    rows = await db.execute(
+        select(ThemeAlias.theme_id, ThemeAlias.name).where(ThemeAlias.user_id == user_id)
+    )
+    aliases: dict[uuid.UUID, list[str]] = {}
+    for theme_id, name in rows.all():
+        aliases.setdefault(theme_id, []).append(name)
+    return _prepare_themes(list(themes.scalars().all()), aliases)
+
+
 async def upsert_external_signals(
     db: AsyncSession,
     *,
@@ -354,13 +379,7 @@ async def upsert_external_signals(
     signals: list[NormalizedSignal],
 ) -> tuple[int, int, int]:
     owner_user_id = await _get_workspace_owner_user_id(db, connection.workspace_id)
-    themes_result = await db.execute(
-        select(Theme).where(
-            Theme.user_id == owner_user_id,
-            Theme.status == ThemeStatus.active,
-        )
-    )
-    active_themes = _prepare_themes(list(themes_result.scalars().all()))
+    active_themes = await _load_match_themes(db, user_id=owner_user_id)
 
     created = 0
     updated = 0
@@ -457,11 +476,16 @@ async def _theme_match_fingerprint(
     user_id: uuid.UUID,
 ) -> str:
     """Identifies everything external theme matches depend on: the matcher, the
-    active themes, and which external signals exist."""
+    active themes and their merged names, and which external signals exist."""
     themes = await db.execute(
         select(Theme.id, Theme.name, Theme.mention_count)
         .where(Theme.user_id == user_id, Theme.status == ThemeStatus.active)
         .order_by(Theme.id)
+    )
+    aliases = await db.execute(
+        select(ThemeAlias.theme_id, ThemeAlias.name_key)
+        .where(ThemeAlias.user_id == user_id)
+        .order_by(ThemeAlias.name_key)
     )
     signals = await db.execute(
         select(func.count(), func.max(Signal.created_at)).where(
@@ -470,7 +494,12 @@ async def _theme_match_fingerprint(
             Signal.provider != NATIVE_PROVIDER,
         )
     )
-    state = (THEME_MATCHER_VERSION, [tuple(row) for row in themes], tuple(signals.one()))
+    state = (
+        THEME_MATCHER_VERSION,
+        [tuple(row) for row in themes],
+        [tuple(row) for row in aliases],
+        tuple(signals.one()),
+    )
     return hashlib.sha256(repr(state).encode("utf-8")).hexdigest()
 
 
@@ -485,13 +514,7 @@ async def refresh_external_signal_theme_matches(
     fingerprint = await _theme_match_fingerprint(
         db, workspace_id=workspace.id, user_id=user_id
     )
-    themes_result = await db.execute(
-        select(Theme).where(
-            Theme.user_id == user_id,
-            Theme.status == ThemeStatus.active,
-        )
-    )
-    active_themes = _prepare_themes(list(themes_result.scalars().all()))
+    active_themes = await _load_match_themes(db, user_id=user_id)
 
     signals_result = await db.execute(
         select(Signal).where(

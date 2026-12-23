@@ -10,6 +10,7 @@ import logging
 import tempfile
 import os
 import uuid
+from datetime import timedelta
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -211,6 +212,10 @@ async def process_interview(interview_id: str) -> dict:
                 user_id,
                 f"Complete: {insights_count} insights, {themes_count} themes",
             )
+
+            # A minute later, so a batch of uploads leads to one check, not many.
+            from app.services.theme_grouping import request_merge_check
+            await request_merge_check(interview.user_id, delay=timedelta(minutes=1))
 
             logger.info(f"🚀 Processing pipeline FINISHED for interview {interview_id}")
 

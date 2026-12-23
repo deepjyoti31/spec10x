@@ -253,6 +253,10 @@ class Workspace(Base):
     theme_match_fingerprint: Mapped[str | None] = mapped_column(
         String(64), nullable=True
     )
+    # Which themes were last checked for duplicates (services/theme_grouping.py)
+    merge_check_fingerprint: Mapped[str | None] = mapped_column(
+        String(64), nullable=True
+    )
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now()
     )
@@ -723,6 +727,64 @@ class SubTheme(Base):
 
     # Relationships
     theme: Mapped["Theme"] = relationship(back_populates="sub_themes")
+
+
+class ThemeAlias(Base):
+    """A name merged into a theme. New interviews and tickets that use it go to
+    that theme, instead of bringing the merged theme back."""
+
+    __tablename__ = "theme_aliases"
+
+    id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), primary_key=True, default=uuid.uuid4
+    )
+    user_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("users.id", ondelete="CASCADE")
+    )
+    theme_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("themes.id", ondelete="CASCADE")
+    )
+    name: Mapped[str] = mapped_column(String(512))
+    # The name as synthesis compares it (services/synthesis.py)
+    name_key: Mapped[str] = mapped_column(String(512))
+
+    __table_args__ = (
+        UniqueConstraint("user_id", "name_key", name="uq_theme_aliases_user_key"),
+        Index("ix_theme_aliases_theme_id", "theme_id"),
+    )
+
+
+class ThemeMergeSuggestion(Base):
+    """Two themes that seem to be about the same problem. Accepting one merges
+    the themes, which deletes it. A dismissed one stays, so that the same pair is
+    never suggested again."""
+
+    __tablename__ = "theme_merge_suggestions"
+
+    id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), primary_key=True, default=uuid.uuid4
+    )
+    user_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("users.id", ondelete="CASCADE")
+    )
+    # Unordered pair: theme_a_id is always the smaller id
+    theme_a_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("themes.id", ondelete="CASCADE")
+    )
+    theme_b_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("themes.id", ondelete="CASCADE")
+    )
+    reason: Mapped[str] = mapped_column(Text, default="")
+    is_dismissed: Mapped[bool] = mapped_column(Boolean, default=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now()
+    )
+
+    __table_args__ = (
+        UniqueConstraint("theme_a_id", "theme_b_id", name="uq_theme_merge_suggestions_pair"),
+        Index("ix_theme_merge_suggestions_user_id", "user_id"),
+        Index("ix_theme_merge_suggestions_theme_b_id", "theme_b_id"),
+    )
 
 
 class Insight(Base):

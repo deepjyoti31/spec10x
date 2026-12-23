@@ -324,6 +324,17 @@ class ApiClient {
     });
   }
 
+  async listThemeMergeSuggestions(token: string) {
+    return this.request<ThemeMergeSuggestion[]>('/api/themes/merge-suggestions', { token });
+  }
+
+  async dismissThemeMergeSuggestion(token: string, id: string) {
+    return this.request<void>(`/api/themes/merge-suggestions/${id}/dismiss`, {
+      method: 'POST',
+      token,
+    });
+  }
+
   async getThemeTrends(token: string) {
     return this.request<ThemeTrendsPageResponse>('/api/themes/trends', { token });
   }
@@ -1014,6 +1025,15 @@ export interface ThemeResponse {
   priority_state: ThemePriorityState;
   impact_score?: number;
   created_at: string;
+}
+
+/** Suggests merging `source` into `target`. Accept it with `mergeTheme`. */
+export interface ThemeMergeSuggestion {
+  id: string;
+  reason: string;
+  target: { id: string; name: string; mention_count: number };
+  source: { id: string; name: string; mention_count: number };
+  source_has_specs: boolean;
 }
 
 export type ThemePriorityState = 'default' | 'pinned' | 'monitoring';
