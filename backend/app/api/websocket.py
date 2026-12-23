@@ -97,28 +97,39 @@ async def processing_updates(
     except Exception as e:
         logger.error(f"WebSocket: Failed to send initial state: {e}")
 
-    # 2. Start keep-alive ping task
-    async def keep_alive():
-        try:
-            while True:
-                await asyncio.sleep(30)
-                await websocket.send_json({"type": "ping"})
-        except Exception:
-            pass
-
-    ping_task = asyncio.create_task(keep_alive())
-
-    try:
-        # 3. Stream live updates
+    # 2. Stream updates until the client goes away. All three run together
+    # because each can be the one that notices: Redis may stay silent for hours,
+    # so waiting only on it kept a subscription open for every closed tab.
+    async def forward_updates():
         async for status_msg in subscribe_user(user_id):
             await websocket.send_json(status_msg)
-    except WebSocketDisconnect:
-        logger.info(f"WebSocket disconnected for user {user_id}")
-    except Exception as e:
-        logger.exception(f"WebSocket error for user {user_id}: {e}")
-        try:
-            await websocket.close(code=1011, reason="Internal error")
-        except Exception:
+
+    async def keep_alive():
+        while True:
+            await asyncio.sleep(30)
+            await websocket.send_json({"type": "ping"})
+
+    async def wait_for_disconnect():
+        while (await websocket.receive())["type"] != "websocket.disconnect":
             pass
+
+    tasks = [
+        asyncio.create_task(run())
+        for run in (forward_updates, keep_alive, wait_for_disconnect)
+    ]
+    try:
+        done, _ = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
+        error = next((task.exception() for task in done if task.exception()), None)
+        if error is None or isinstance(error, WebSocketDisconnect):
+            logger.info(f"WebSocket disconnected for user {user_id}")
+        else:
+            logger.error(f"WebSocket error for user {user_id}: {error!r}")
+            try:
+                await websocket.close(code=1011, reason="Internal error")
+            except Exception:
+                pass
     finally:
-        ping_task.cancel()
+        for task in tasks:
+            task.cancel()
+        # Waiting lets subscribe_user release its Redis subscription.
+        await asyncio.gather(*tasks, return_exceptions=True)

@@ -1,21 +1,25 @@
 """
 Spec10x Backend — Billing & Usage API Routes
 
-Tracks usage per user per month and enforces plan limits.
+Tracks usage per user per month. Limits are enforced in services/billing_limits.py.
 """
 
 import uuid
-from datetime import date, datetime, timezone
+from datetime import date
 
-from fastapi import APIRouter, Depends, HTTPException
-from sqlalchemy import select, func
+from fastapi import APIRouter, Depends
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.auth import get_current_user
 from app.core.database import get_db
-from app.models import User, Usage, Interview
+from app.models import User, Usage
 from app.schemas import UsageResponse
-from app.services.billing_limits import get_plan_limits
+from app.services.billing_limits import (
+    count_uploads_this_month,
+    get_plan_limits,
+    get_storage_used,
+)
 
 router = APIRouter(prefix="/api/billing", tags=["Billing"])
 
@@ -38,18 +42,10 @@ async def get_limits(
     # Monthly usage (QA queries)
     usage = await _get_or_create_usage(db, current_user.id)
     
-    # Total / Storage usage (Dynamically calculated from interviews table)
-    stats_stmt = select(
-        func.count(Interview.id).label("interview_count"),
-        func.sum(Interview.file_size_bytes).label("total_bytes")
-    ).where(Interview.user_id == current_user.id)
-    
-    stats_result = await db.execute(stats_stmt)
-    stats = stats_result.one()
-    
-    interviews_count = stats.interview_count or 0
-    storage_bytes_used = stats.total_bytes or 0
-    
+    # Counted from the interviews themselves, the same way limits are enforced
+    interviews_count = await count_uploads_this_month(db, current_user.id)
+    storage_bytes_used = await get_storage_used(db, current_user.id)
+
     limits = get_plan_limits(current_user.plan)
 
     return {
@@ -90,40 +86,6 @@ async def increment_usage(
     current = getattr(usage, field, 0)
     setattr(usage, field, current + amount)
     await db.flush()
-
-
-async def check_limit(
-    db: AsyncSession,
-    user_id: uuid.UUID,
-    action: str,
-) -> bool:
-    """
-    Check if a user has remaining capacity for an action.
-
-    Args:
-        db: Database session
-        user_id: User ID
-        action: One of 'interview', 'qa_query'
-
-    Returns:
-        True if the user is within limits, False if limit exceeded
-    """
-    # Get user's plan
-    stmt = select(User).where(User.id == user_id)
-    result = await db.execute(stmt)
-    user = result.scalar_one_or_none()
-    if not user:
-        return False
-
-    limits = get_plan_limits(user.plan)
-    usage = await _get_or_create_usage(db, user_id)
-
-    if action == "interview":
-        return usage.interviews_uploaded < limits["interviews_per_month"]
-    elif action == "qa_query":
-        return usage.qa_queries_used < limits["qa_queries_per_month"]
-    else:
-        return True
 
 
 async def _get_or_create_usage(

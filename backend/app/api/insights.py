@@ -144,4 +144,9 @@ async def flag_insight(
 
     insight.is_flagged = not insight.is_flagged  # Toggle flag
     await db.flush()
+    # Clearing the flag on an unverified quote lets specs cite it.
+    await sync_interview_signals_for_interview(
+        db,
+        interview_id=insight.interview_id,
+    )
     return insight

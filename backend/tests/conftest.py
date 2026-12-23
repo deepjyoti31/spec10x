@@ -162,7 +162,9 @@ def mock_genai_client_global():
                     "confidence": 0.9
                 }
             ],
-            "summary": "The onboarding process is frustrating."
+            "summary": "The onboarding process is frustrating.",
+            "answer": "Onboarding is the main frustration.",
+            "citations": []
         }'''
         mock_instance.models.generate_content.return_value = mock_response
         

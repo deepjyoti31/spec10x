@@ -37,7 +37,10 @@ function json(route: Route, body: unknown, status = 200) {
  * fixtures. Unhandled API paths get an empty list so incidental widgets
  * (notifications, etc.) stay quiet instead of erroring.
  */
-export async function mockApi(page: Page): Promise<void> {
+export async function mockApi(
+  page: Page,
+  options: { feedSignals?: typeof FEED_SIGNALS } = {}
+): Promise<void> {
   await page.route('**/api/**', async (route) => {
     const request = route.request();
     const url = new URL(request.url());
@@ -92,18 +95,27 @@ export async function mockApi(page: Page): Promise<void> {
       return json(route, SPEC_APPROVED_DETAIL);
     }
 
-    if (path === '/api/feed') {
+    if (path === '/api/feed' || path === '/api/feed/summary') {
       const source = url.searchParams.get('source');
       const sentiment = url.searchParams.get('sentiment');
-      let rows = FEED_SIGNALS;
+      let rows = options.feedSignals ?? FEED_SIGNALS;
       if (source) rows = rows.filter((row) => row.source_type === source);
       if (sentiment) rows = rows.filter((row) => row.sentiment === sentiment);
-      return json(route, rows);
+      if (path === '/api/feed/summary') {
+        const bySource: Record<string, number> = {};
+        for (const row of rows) bySource[row.source_type] = (bySource[row.source_type] ?? 0) + 1;
+        return json(route, { total: rows.length, by_source: bySource });
+      }
+      const offset = Number(url.searchParams.get('offset'));
+      return json(route, rows.slice(offset, offset + Number(url.searchParams.get('limit'))));
     }
 
     const feedDetailMatch = path.match(/^\/api\/feed\/([^/]+)$/);
     if (feedDetailMatch) {
-      const detail = FEED_DETAILS[feedDetailMatch[1]];
+      const listed = options.feedSignals?.find((row) => row.id === feedDetailMatch[1]);
+      const detail = listed
+        ? { ...listed, content_text: `Full text of ${listed.id}`, metadata_json: {} }
+        : FEED_DETAILS[feedDetailMatch[1]];
       return detail
         ? json(route, detail)
         : json(route, { detail: 'Signal not found' }, 404);

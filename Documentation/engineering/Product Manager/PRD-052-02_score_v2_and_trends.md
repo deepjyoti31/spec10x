@@ -29,6 +29,11 @@ The weights are unchanged from v1 (frequency 40, negative sentiment 25, recency 
 | Recency (20) | newest themed signal | newest customer-voice signal |
 | Source diversity (15) | distinct source types, all signals | distinct source types, all signals (analytics counts here) |
 
+**Corrections (December 2026):**
+
+- Negative sentiment is the share among signals whose sentiment is *known*. Support tickets arrive without one, and counting them as "not negative" lowered a theme's score the more tickets it received.
+- Source diversity reaches its full 15 points at three source types. A fourth type, analytics, had made totals above 100 possible.
+
 "Customer voice" means any signal whose `signal_kind` is not `metric_window` (interviews, tickets, survey responses).
 
 Why: a theme mentioned by three customers should not leap up the board because twelve weekly metric windows matched it. Analytics widens the evidence base (diversity) without faking demand (frequency), emotion (sentiment), or momentum (recency). A theme supported *only* by analytics can score at most 5 points — it can appear, but never look urgent.

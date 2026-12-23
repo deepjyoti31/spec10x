@@ -38,6 +38,11 @@ STOP_WORDS = frozenset({
     "customer", "user", "interview", "data", "information",
 })
 
+# The part of STOP_WORDS that only names an activity, never a subject
+ACTIVITY_WORDS = frozenset({
+    "analysis", "synthesis", "overview", "discussion", "summary", "review",
+})
+
 # Common suffix patterns to normalize (plural → singular, etc.)
 SUFFIX_NORMALIZATIONS = [
     (r"ies$", "y"),      # categories → category
@@ -238,6 +243,9 @@ def _normalize_theme_name(name: str) -> str:
     name = _WHITESPACE.sub(" ", name).strip()
     # Remove stop words
     words = [w for w in name.split() if w not in STOP_WORDS]
+    if not words:
+        # Nothing but generic words. Keep the ones that say what it is about.
+        words = [w for w in name.split() if w not in ACTIVITY_WORDS]
     return " ".join(words) if words else name
 
 
@@ -255,56 +263,64 @@ def _normalize_for_comparison(name: str) -> str:
     return " ".join(stemmed)
 
 
+# Threshold for considering two theme names as the same
+SIMILARITY_THRESHOLD = 0.80
+
+# Two words count as the same word (a typo or spelling variant) at or above this.
+_WORD_MATCH_FLOOR = 0.85
+
+
+# Theme names and titles reuse a small vocabulary, so most calls are repeats.
+@lru_cache(maxsize=65536)
+def _is_same_word(a: str, b: str) -> bool:
+    """Spelling variants only. Opposites are often spelled almost alike
+    ("active"/"inactive", "available"/"unavailable"), but real typos rarely hit
+    the first letter, so that must agree."""
+    if a == b:
+        return True
+    if a[:1] != b[:1] or 2 * min(len(a), len(b)) < _WORD_MATCH_FLOOR * (len(a) + len(b)):
+        return False  # The lengths alone already rule out a high enough ratio
+    return SequenceMatcher(None, a, b).ratio() >= _WORD_MATCH_FLOOR
+
+
 def _similarity(a: str, b: str) -> float:
-    """Calculate similarity between two normalized theme names."""
+    """Calculate similarity between two normalized theme names; 0.0 when they
+    are not variants of one name.
+
+    They are variants only when one name contains the other as whole
+    words, or when the names pair up word by word. Comparing whole strings let a
+    long shared word outvote the one that differs ("Report Export" merged with
+    "Report Import"), and a wrong merge mixes evidence for different problems.
+    """
     if a == b:
         return 1.0
-    
+
+    # A long text can only match by containing the short name, which counts from
+    # half its length up. Every word keeps at least one character plus a space,
+    # so the word count alone rules out most ticket bodies cheaply.
+    shorter_name, longer_name = sorted((a, b), key=len)
+    if len(shorter_name) <= longer_name.count(" "):
+        return 0.0
+
     # Try deep normalization
     a_deep = _normalize_for_comparison(a)
     b_deep = _normalize_for_comparison(b)
     if a_deep == b_deep:
         return 1.0
     
-    # Check if one contains the other (substring match)
-    if a_deep in b_deep or b_deep in a_deep:
+    # Check if one contains the other as whole words
+    if f" {a_deep} " in f" {b_deep} " or f" {b_deep} " in f" {a_deep} ":
         # Shorter name is contained in longer — high similarity
         shorter = min(len(a_deep), len(b_deep))
         longer = max(len(a_deep), len(b_deep))
         if shorter > 0 and shorter / longer > 0.5:
             return 0.9
     
-    # SequenceMatcher for fuzzy matching
-    return SequenceMatcher(None, a_deep, b_deep).ratio()
-
-
-def similarity_reaching(a: str, b: str, floor: float) -> float:
-    """``_similarity(a, b)`` whenever that can be >= ``floor``; otherwise
-    0.0 without running SequenceMatcher.
-
-    SequenceMatcher.ratio() is at most 2*min(len)/(len_a + len_b), so a short
-    theme name against a long ticket body can be ruled out from lengths
-    alone. Equal and substring cases still go through ``_similarity``, so
-    every result at or above ``floor`` is exactly what it would have been.
-    """
-    if a == b:
-        return 1.0
-    a_deep = _normalize_for_comparison(a)
-    b_deep = _normalize_for_comparison(b)
-    total = len(a_deep) + len(b_deep)
-    if (
-        total
-        and a_deep != b_deep
-        and a_deep not in b_deep
-        and b_deep not in a_deep
-        and 2 * min(len(a_deep), len(b_deep)) / total < floor
-    ):
+    # Compare words first: it settles most pairs without the slow full ratio.
+    a_words, b_words = a_deep.split(), b_deep.split()
+    if len(a_words) != len(b_words) or not all(map(_is_same_word, a_words, b_words)):
         return 0.0
-    return _similarity(a, b)
-
-
-# Threshold for considering two theme names as the same
-SIMILARITY_THRESHOLD = 0.80
+    return SequenceMatcher(None, a_deep, b_deep).ratio()
 
 
 def _merge_similar_groups(

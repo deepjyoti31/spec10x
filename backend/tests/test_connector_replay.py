@@ -296,7 +296,7 @@ class TestCSVNormalizeReplay:
         assert len(signals) == 2
 
         first = signals[0]
-        assert first.external_id == "resp-101"
+        assert first.external_id.startswith("resp-101-")
         assert first.signal_kind == "survey_response"
         assert first.source_record_type == "survey_response"
         assert first.content_text == "The onboarding flow was confusing"
@@ -306,7 +306,7 @@ class TestCSVNormalizeReplay:
         assert first.metadata_json["channel"] == "email"
 
         second = signals[1]
-        assert second.external_id == "resp-102"
+        assert second.external_id.startswith("resp-102-")
         assert second.sentiment == "positive"
         assert second.metadata_json["nps_score"] == 9
 

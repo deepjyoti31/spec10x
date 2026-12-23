@@ -517,19 +517,20 @@ class ApiClient {
 
   // === Feed ===
 
-  async listFeed(token: string, filters: FeedFilters = {}) {
-    const params = new URLSearchParams();
+  async listFeed(
+    token: string,
+    filters: FeedFilters = {},
+    page: { limit: number; offset: number }
+  ) {
+    const params = feedFilterParams(filters);
+    params.set('limit', String(page.limit));
+    params.set('offset', String(page.offset));
+    return this.request<FeedSignalResponse[]>(`/api/feed?${params}`, { token });
+  }
 
-    if (filters.source) params.set('source', filters.source);
-    if (filters.sentiment) params.set('sentiment', filters.sentiment);
-    if (filters.date_from) params.set('date_from', filters.date_from);
-    if (filters.date_to) params.set('date_to', filters.date_to);
-
-    const qs = params.toString();
-    return this.request<FeedSignalResponse[]>(
-      `/api/feed${qs ? `?${qs}` : ''}`,
-      { token }
-    );
+  async getFeedSummary(token: string, filters: FeedFilters = {}) {
+    const qs = feedFilterParams(filters).toString();
+    return this.request<FeedSummaryResponse>(`/api/feed/summary${qs ? `?${qs}` : ''}`, { token });
   }
 
   async getFeedSignal(token: string, id: string) {
@@ -874,6 +875,7 @@ export interface UploadUrlRequest {
   filename: string;
   content_type: string;
   file_size_bytes: number;
+  file_hash?: string;
 }
 
 export interface UploadUrlResponse {
@@ -1471,6 +1473,21 @@ export interface FeedFilters {
   sentiment?: 'positive' | 'neutral' | 'negative';
   date_from?: string;
   date_to?: string;
+}
+
+/** Totals across every page of the feed for the same filters. */
+export interface FeedSummaryResponse {
+  total: number;
+  by_source: Partial<Record<SourceType, number>>;
+}
+
+function feedFilterParams(filters: FeedFilters): URLSearchParams {
+  const params = new URLSearchParams();
+  if (filters.source) params.set('source', filters.source);
+  if (filters.sentiment) params.set('sentiment', filters.sentiment);
+  if (filters.date_from) params.set('date_from', filters.date_from);
+  if (filters.date_to) params.set('date_to', filters.date_to);
+  return params;
 }
 
 // === Saved Views ===

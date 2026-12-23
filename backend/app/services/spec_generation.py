@@ -52,10 +52,18 @@ def build_spec_evidence(theme_signals: list[Signal]) -> list[dict]:
     """Build the numbered evidence snapshot stored on the spec.
 
     Voice signals (newest first, capped) come before analytics metric
-    windows (capped) so citations favor customer language.
+    windows (capped) so citations favor customer language. Quotes that were
+    not found in their transcript are left out: a brief must not cite words the
+    customer may never have said.
     """
     newest_first = sorted(
-        theme_signals, key=lambda signal: signal.occurred_at, reverse=True
+        (
+            signal
+            for signal in theme_signals
+            if not (signal.metadata_json or {}).get("quote_unverified")
+        ),
+        key=lambda signal: signal.occurred_at,
+        reverse=True,
     )
     voice = [s for s in newest_first if is_voice_signal(s)][:EVIDENCE_VOICE_CAP]
     metric = [s for s in newest_first if not is_voice_signal(s)][:EVIDENCE_METRIC_CAP]

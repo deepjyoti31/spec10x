@@ -6,7 +6,8 @@ Provides signed URL generation for direct browser uploads.
 """
 
 import logging
-from datetime import timedelta
+from collections.abc import Iterator
+from datetime import datetime, timedelta
 
 from app.core.config import get_settings
 
@@ -224,6 +225,21 @@ def download_file(object_name: str, local_path: str) -> str:
         blob = bucket.blob(object_name)
         blob.download_to_filename(local_path)
         return local_path
+
+    else:
+        raise ValueError(f"Unknown storage backend: {settings.storage_backend}")
+
+
+def list_files() -> Iterator[tuple[str, datetime]]:
+    """Every stored file with the time it was last written."""
+    if settings.storage_backend == "minio":
+        client = _get_minio_client()
+        for item in client.list_objects(settings.minio_bucket, recursive=True):
+            yield item.object_name, item.last_modified
+
+    elif settings.storage_backend == "gcs":
+        for blob in _get_gcs_client().list_blobs(settings.gcs_bucket):
+            yield blob.name, blob.updated
 
     else:
         raise ValueError(f"Unknown storage backend: {settings.storage_backend}")

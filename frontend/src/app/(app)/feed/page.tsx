@@ -935,6 +935,11 @@ export default function FeedPage() {
 
   const {
     signals,
+    summary,
+    hasMore,
+    loadingMore,
+    loadMoreError,
+    loadMore,
     selectedSignalId,
     selectedSignal,
     loading,
@@ -983,16 +988,13 @@ export default function FeedPage() {
     }
   }
 
-  const stats = useMemo(() => {
-    const rows = signals ?? [];
-
-    return {
-      total: rows.length,
-      interviews: rows.filter((signal) => signal.source_type === 'interview').length,
-      tickets: rows.filter((signal) => signal.source_type === 'support').length,
-      surveys: rows.filter((signal) => signal.source_type === 'survey').length,
-    };
-  }, [signals]);
+  // From the server: the loaded pages are only part of the feed.
+  const stats = {
+    total: summary?.total ?? 0,
+    interviews: summary?.by_source.interview ?? 0,
+    tickets: summary?.by_source.support ?? 0,
+    surveys: summary?.by_source.survey ?? 0,
+  };
 
   const sourceLabel = formatFilterSourceLabel(source);
   const sentimentLabel = formatFilterSentimentLabel(sentiment);
@@ -1038,8 +1040,12 @@ export default function FeedPage() {
     };
   }, [openMenu]);
 
+  const feedLoaded = signals !== null;
+
   useEffect(() => {
-    if (selectedSignalId === requestedSignalId) {
+    // Nothing is selected until the feed has loaded. Syncing the URL before that
+    // would drop the signal an evidence link asked for.
+    if (!feedLoaded || selectedSignalId === requestedSignalId) {
       return;
     }
 
@@ -1050,7 +1056,7 @@ export default function FeedPage() {
       nextParams.delete('signal');
     }
     router.replace(buildHref(pathname, nextParams), { scroll: false });
-  }, [pathname, requestedSignalId, router, searchParamsKey, selectedSignalId]);
+  }, [feedLoaded, pathname, requestedSignalId, router, searchParamsKey, selectedSignalId]);
 
   const openDatePicker = useCallback((inputRef: React.RefObject<HTMLInputElement | null>) => {
     const input = inputRef.current as (HTMLInputElement & { showPicker?: () => void }) | null;
@@ -1134,18 +1140,42 @@ export default function FeedPage() {
       );
     }
 
-    return signals.map((signal) => (
-      <SignalRow
-        key={signal.id}
-        signal={signal}
-        selected={selectedSignalId === signal.id}
-        onClick={() => {
-          updateSearchParams((params) => {
-            params.set('signal', signal.id);
-          });
-        }}
-      />
-    ));
+    return (
+      <>
+        {signals.map((signal) => (
+          <SignalRow
+            key={signal.id}
+            signal={signal}
+            selected={selectedSignalId === signal.id}
+            onClick={() => {
+              updateSearchParams((params) => {
+                params.set('signal', signal.id);
+              });
+            }}
+          />
+        ))}
+        {hasMore ? (
+          <div className="flex flex-col items-center gap-2 p-4">
+            {loadMoreError ? (
+              <p role="alert" className="text-xs text-[#ffb4ab]">
+                {loadMoreError}
+              </p>
+            ) : null}
+            <button
+              type="button"
+              className="rounded px-4 py-2 text-xs font-bold text-[#afc6ff] transition-colors hover:bg-[#1E2028] disabled:cursor-not-allowed disabled:opacity-60"
+              style={{ border: '1px solid rgba(175,198,255,0.2)' }}
+              disabled={loadingMore}
+              onClick={() => {
+                void loadMore();
+              }}
+            >
+              {loadingMore ? 'Loading...' : `Load more (${signals.length} of ${stats.total})`}
+            </button>
+          </div>
+        ) : null}
+      </>
+    );
   }
 
   function renderDetailPanel() {

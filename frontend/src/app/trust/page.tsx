@@ -53,6 +53,7 @@ export default function TrustPage() {
 
                     <Section title="What we store">
                         <ul className="list-disc list-outside pl-5 space-y-2 text-[15px] text-[#B0B2BA]">
+                            <li>The original files you upload, until you delete the interview. Deleting an interview deletes its file too.</li>
                             <li>Transcript text and extracted evidence needed to power the product.</li>
                             <li>Normalized signals, theme links, embeddings, and supporting metadata.</li>
                             <li>Sync state such as cursors, run history, counts, and error summaries.</li>
@@ -99,6 +100,7 @@ export default function TrustPage() {
                         <div className="space-y-4 text-[15px] text-[#B0B2BA] leading-relaxed">
                             <p>Connection secrets should be handled as secrets in production. In the current product behavior, secrets are not returned in normal application responses.</p>
                             <p>Spec10x does not use your content to train Spec10x-owned generalized models.</p>
+                            <p><strong className="text-[#F0F0F3]">Transcription</strong> sends the audio of recordings you upload to the same Vertex AI processing used for interview analysis and Ask. For video, only the sound is sent.</p>
                             <p><strong className="text-[#F0F0F3]">Spec generation</strong> sends the selected theme&apos;s evidence excerpts to the same Vertex AI processing used for interview analysis and Ask. Generated specs are AI drafts, labeled as such until you edit or approve them, and every generated claim carries citations back to your own evidence.</p>
                             <p><strong className="text-[#F0F0F3]">Task breakdown</strong> re-sends only that spec&apos;s own sections and evidence snapshot through the same Vertex AI path — nothing new leaves your workspace. The exported markdown bundle contains only what Spec Studio already shows you, and post-ship outcome readouts are computed from your own signals without any model call.</p>
                             <p><strong className="text-[#F0F0F3]">GitHub Issues export</strong> uses the token you paste for that one export request and then discards it — it is never stored, logged, or echoed back. The created issues contain only the spec&apos;s own task titles, summaries, and evidence reference numbers.</p>

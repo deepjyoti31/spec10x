@@ -71,6 +71,8 @@ class UploadUrlRequest(BaseModel):
     filename: str
     content_type: str
     file_size_bytes: int
+    # SHA-256 of the file, to reject a duplicate before it is uploaded
+    file_hash: Optional[str] = None
 
 
 class UploadUrlResponse(BaseModel):
@@ -266,6 +268,11 @@ class FeedSignalResponse(BaseModel):
     sentiment: Optional[str] = None
     theme_chip: Optional[ThemeChipResponse] = None
     link: Optional[SignalLinkResponse] = None
+
+
+class FeedSummaryResponse(BaseModel):
+    total: int
+    by_source: dict[str, int]
 
 
 class FeedSignalDetailResponse(FeedSignalResponse):

@@ -2,7 +2,7 @@
 Spec10x Backend — Text Extraction Service
 
 Extracts raw text from uploaded files (.txt, .md, .pdf, .docx).
-Audio/video files get mock transcripts until Vertex AI is configured.
+Audio/video files are transcribed by services/transcription.py.
 """
 
 import logging
@@ -37,7 +37,9 @@ def extract_text(file_path: str, file_type: FileType) -> str:
     elif file_type == FileType.docx:
         return _extract_docx(file_path)
     elif file_type in (FileType.mp3, FileType.wav, FileType.mp4):
-        return _extract_audio_mock(file_path, file_type)
+        from app.services.transcription import transcribe
+
+        return transcribe(file_path)
     else:
         raise ValueError(f"Unsupported file type: {file_type}")
 
@@ -95,11 +97,3 @@ def _extract_docx(file_path: str) -> str:
     if not result.strip():
         return "[DOCX contained no extractable text]"
     return result
-
-
-def _extract_audio_mock(file_path: str, file_type: FileType) -> str:
-    """
-    Placeholder for audio/video transcription.
-    """
-    logger.info(f"Audio/video transcription is not supported yet ({file_type.value})")
-    raise NotImplementedError("Audio/video transcription via Chirp 3 is not supported yet.")

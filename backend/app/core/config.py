@@ -16,6 +16,8 @@ class Settings(BaseSettings):
     backend_url: str = "http://localhost:8000"
     frontend_url: str = "http://localhost:3000"
     cors_origins: str = "http://localhost:3000"
+    # Reject uploads and Ask questions beyond the plan's limits (hosted offering)
+    enforce_plan_limits: bool = False
 
     # Database
     database_url: str = "postgresql+asyncpg://spec10x:spec10x_local@localhost:5432/spec10x"
@@ -72,5 +74,10 @@ def get_settings() -> Settings:
         creds_path = os.path.abspath(settings.google_application_credentials)
         if os.path.isfile(creds_path):
             os.environ["GOOGLE_APPLICATION_CREDENTIALS"] = creds_path
+    # Docker Compose mounts an empty file when no credentials were given. Without
+    # this, AI features fail with a JSON error instead of "credentials not found".
+    env_path = os.environ.get("GOOGLE_APPLICATION_CREDENTIALS")
+    if env_path and os.path.exists(env_path) and os.path.getsize(env_path) == 0:
+        del os.environ["GOOGLE_APPLICATION_CREDENTIALS"]
     return settings
 

@@ -61,7 +61,7 @@
 | **Video → Audio** | FFmpeg (open-source) | Extract audio track from video files before transcription | ✅ |
 | **AI — Extraction / Q&A** | Gemini 3.1 Flash Lite (via Vertex AI global endpoint) | High quality for both extraction and user-facing answers. Ensures workflow simplicity. Optimized for cost and latency. | GCP |
 | **AI — Embeddings** | gemini-embedding-001 (via Vertex AI) | Top MTEB scores, 100+ languages, default 3072 dims (scalable to 768 via MRL) | GCP |
-| **AI — Transcription** | Chirp 3 (via Vertex AI STT V2) | GA (Oct 2025), speaker diarization, 85+ languages, built-in denoiser. $0.016/min | GCP |
+| **AI — Transcription** | Gemini (the configured `GEMINI_MODEL`, via Vertex AI) | Same SDK, credentials and region as analysis; works with MinIO and GCS alike; labels speakers. The original plan was Chirp 3, which needs a second API and files in GCS | GCP |
 | **Auth** | Firebase Authentication | GCP-native, email + Google OAuth, free tier generous | GCP (free) |
 | **Payments** | Stripe | Industry standard for SaaS billing, great API | N/A |
 | **Deployment** | Cloud Run | Serverless containers, scales to zero, no K8s to manage, native custom domains with auto-SSL | GCP |
@@ -390,6 +390,8 @@ User drops files
 - WebSocket push: "File X: Audio extracted"
 
 **Step 3 — Transcribe** (background worker, audio only)
+> **As built:** `services/transcription.py` converts any recording to 16 kHz mono audio with ffmpeg, splits it into 30-minute parts and transcribes them with Gemini. The Chirp 3 steps below describe the original plan.
+
 - Send the audio file (original or extracted) to **Vertex AI Chirp 3**
   - Use Chirp 3 via the unified `google-genai` SDK
   - Enable speaker diarization (auto-detect number of speakers)

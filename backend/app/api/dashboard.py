@@ -34,6 +34,7 @@ from app.services.signals import (
     build_theme_score_map,
     ensure_signal_consistency,
     get_workspace_signals,
+    group_signals_by_theme,
 )
 
 router = APIRouter(prefix="/api/dashboard", tags=["Dashboard"])
@@ -57,14 +58,6 @@ def _as_utc(value: datetime | None) -> datetime:
     if value.tzinfo is None:
         return value.replace(tzinfo=timezone.utc)
     return value
-
-
-def _theme_signals(*, theme_id: uuid.UUID, signals: Iterable[Signal]) -> list[Signal]:
-    return [
-        signal
-        for signal in signals
-        if _parse_theme_match_id(signal.metadata_json) == theme_id
-    ]
 
 
 def _signals_in_window(
@@ -233,6 +226,7 @@ async def get_home_dashboard(
         workspace_id=workspace.id,
     )
     score_map = build_theme_score_map(themes=active_themes, signals=workspace_signals)
+    signals_by_theme = group_signals_by_theme(workspace_signals)
 
     sync_runs_result = await db.execute(
         select(SyncRun)
@@ -302,7 +296,7 @@ async def get_home_dashboard(
         ),
         reverse=True,
     )[:5]:
-        theme_signal_rows = _theme_signals(theme_id=theme.id, signals=workspace_signals)
+        theme_signal_rows = signals_by_theme.get(theme.id, [])
         current_count = len(
             _signals_in_window(theme_signal_rows, window_start=current_window_start)
         )
@@ -368,7 +362,7 @@ async def get_home_dashboard(
         reference_time = _as_utc(theme.last_new_activity or theme.created_at)
         if not theme.is_new or reference_time < current_window_start:
             continue
-        theme_signal_rows = _theme_signals(theme_id=theme.id, signals=workspace_signals)
+        theme_signal_rows = signals_by_theme.get(theme.id, [])
         current_count = len(
             _signals_in_window(theme_signal_rows, window_start=current_window_start)
         )

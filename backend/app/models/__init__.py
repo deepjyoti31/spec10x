@@ -249,6 +249,10 @@ class Workspace(Base):
     kind: Mapped[WorkspaceKind] = mapped_column(
         Enum(WorkspaceKind, name="workspace_kind"), default=WorkspaceKind.personal
     )
+    # What external theme matches were last computed from (services/signals.py)
+    theme_match_fingerprint: Mapped[str | None] = mapped_column(
+        String(64), nullable=True
+    )
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now()
     )

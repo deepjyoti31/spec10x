@@ -18,8 +18,14 @@ from app.prompts.extraction import (
     SYSTEM_PROMPT, EXISTING_THEMES_CONTEXT, PRODUCT_CONTEXT_BLOCK,
     USER_PROMPT_TEMPLATE, OUTPUT_SCHEMA,
 )
+from app.services.quotes import QuoteLocator
 
 logger = logging.getLogger(__name__)
+
+# About 200,000 tokens of English, far beyond any single interview and well
+# inside the model's context window. Longer input fails with a clear message:
+# cutting it off would silently lose the end of the conversation.
+MAX_TRANSCRIPT_CHARS = 800_000
 
 
 # ─── Data Classes ────────────────────────────────────────
@@ -38,6 +44,7 @@ class InsightData:
     sentiment: str = "neutral"  # positive, negative, neutral
     confidence: float = 0.85
     is_interviewer_voice: bool = False
+    quote_verified: bool = True  # False: the quote was not found in the transcript
 
 
 @dataclass
@@ -146,6 +153,12 @@ def _real_analyze(
     Real analysis using Gemini. Sends the transcript with the extraction
     prompt and parses structured JSON output into AnalysisResult.
     """
+    if len(transcript) > MAX_TRANSCRIPT_CHARS:
+        raise ValueError(
+            f"This transcript is too long to analyze ({len(transcript):,} characters, "
+            f"the limit is {MAX_TRANSCRIPT_CHARS:,}). Split it into smaller files."
+        )
+
     settings = get_settings()
     client = genai.Client(
         vertexai=True,
@@ -154,7 +167,7 @@ def _real_analyze(
     )
 
     try:
-        prompt = USER_PROMPT_TEMPLATE.format(transcript=transcript[:50000])  # Limit transcript length
+        prompt = USER_PROMPT_TEMPLATE.format(transcript=transcript)
 
         # Build system prompt with existing theme context and product context
         system_prompt = SYSTEM_PROMPT
@@ -195,14 +208,11 @@ def _real_analyze(
             ))
 
         # Parse insights
+        locator = QuoteLocator(transcript)
         for i in data.get("insights", []):
-            # Find quote position in transcript
             quote = i.get("quote", "")
-            # find() returns -1 when absent; 0 is a valid position (a quote
-            # that opens the transcript), so compare explicitly.
-            found_at = transcript.find(quote) if quote else -1
-            quote_start = found_at if found_at >= 0 else None
-            quote_end = (found_at + len(quote)) if found_at >= 0 else None
+            location = locator.locate(quote)
+            quote_start, quote_end = location or (None, None)
 
             result.insights.append(InsightData(
                 category=i.get("category", "suggestion"),
@@ -216,6 +226,7 @@ def _real_analyze(
                 sentiment=i.get("sentiment", "neutral"),
                 confidence=i.get("confidence", 0.85),
                 is_interviewer_voice=i.get("is_interviewer_voice", False),
+                quote_verified=location is not None,
             ))
 
         logger.info(
