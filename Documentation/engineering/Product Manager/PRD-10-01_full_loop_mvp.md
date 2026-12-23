@@ -131,3 +131,4 @@ The full `v1.0` vision also names two-way PM tool sync, public API and webhooks,
 - `D-10-04` — the agent handoff is a self-contained markdown bundle served as `text/markdown`. Integration-neutral, zero connector maintenance, works with every agent today.
 - `D-10-05` — the roadmap derives entirely from spec statuses: Now = In Dev, Next = Approved, Later = Draft/In Review/Needs Changes, plus Shipped. No separate roadmap model, no drag-to-reorder in v1.0.
 - `D-10-06` — outcomes compare 4 weekly voice-signal buckets each side of the first `shipped_at`, reusing the trends bucket pattern; less than one full post-ship week reports `too_early` rather than a verdict.
+  - Amended Dec 23, 2026: fewer than 4 mentions across the compared weeks reports `insufficient_data`. Interview signals are dated by the synced meeting's date, else the interview's upload time, never by processing time.

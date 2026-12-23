@@ -60,7 +60,7 @@ account in deployment).
    **MCP server** (`/tasks`, `/roadmap`)
 5. **Learn** — the first ship stamps the outcome window; `/outcomes` compares
    customer-voice volume before vs. after, honestly labeled as correlational,
-   and notifies you when the readout becomes readable
+   and notifies you once the full 4-week window has enough mentions to read
 
 ## Multi-user workspaces
 

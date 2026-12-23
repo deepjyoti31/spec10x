@@ -29,7 +29,12 @@ logger = logging.getLogger(__name__)
 
 OUTCOME_WINDOW_WEEKS = 4
 
-# Outcome states that are readable — the only ones that ever notify (D-11-05).
+# Fewest mentions, before and after ship combined, that can carry a direction:
+# one a week on one side of the window. Below it the state is
+# `insufficient_data`, because one mention more or less decides the verdict.
+MIN_OUTCOME_MENTIONS = 4
+
+# Outcome states that are readable: the only ones that ever notify (D-11-05).
 NOTIFIABLE_STATES = {"improving", "worsening", "flat"}
 
 
@@ -117,7 +122,9 @@ async def compute_spec_outcomes(
 
         # Voice volume on a pain theme falling after ship reads as improvement;
         # thresholds keep small wobbles honest as "flat".
-        if post_avg <= pre_avg * 0.8 and post_avg < pre_avg:
+        if sum(pre_counts) + sum(post_counts) < MIN_OUTCOME_MENTIONS:
+            entry["state"] = "insufficient_data"
+        elif post_avg <= pre_avg * 0.8 and post_avg < pre_avg:
             entry["state"] = "improving"
         elif post_avg >= pre_avg * 1.2 and post_avg > pre_avg:
             entry["state"] = "worsening"
@@ -147,10 +154,12 @@ def _notification_message(entry: dict) -> str:
 
 
 async def generate_outcome_notifications(db: AsyncSession) -> int:
-    """Notify each spec owner the first time a shipped spec's outcome leaves
-    `too_early` for a readable state (D-11-05). Idempotent: the
-    `outcome_notified_at` stamp guarantees at most one notification per spec;
-    `unavailable` never notifies. Returns how many notifications were created."""
+    """Notify each spec owner once a shipped spec's full post-ship window has
+    elapsed and its outcome is readable (D-11-05). Idempotent: the
+    `outcome_notified_at` stamp guarantees at most one notification per spec,
+    so it waits for the final readout rather than spending itself on week one.
+    `unavailable` and `insufficient_data` never notify. Returns how many
+    notifications were created."""
     result = await db.execute(
         select(Spec.user_id)
         .where(Spec.shipped_at.is_not(None), Spec.outcome_notified_at.is_(None))
@@ -174,6 +183,8 @@ async def generate_outcome_notifications(db: AsyncSession) -> int:
         for spec in pending_result.scalars().all():
             entry = entries.get(spec.id)
             if entry is None or entry["state"] not in NOTIFIABLE_STATES:
+                continue
+            if len(entry["post_counts"]) < OUTCOME_WINDOW_WEEKS:
                 continue
             db.add(
                 Notification(

@@ -1612,6 +1612,7 @@ export type SpecOutcomeState =
   | 'worsening'
   | 'flat'
   | 'too_early'
+  | 'insufficient_data'
   | 'unavailable';
 
 export interface SpecOutcomeResponse {
