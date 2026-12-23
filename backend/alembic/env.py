@@ -27,6 +27,8 @@ target_metadata = Base.metadata
 # Override sqlalchemy.url if DATABASE_URL is set in environment
 db_url = os.environ.get("DATABASE_URL")
 if db_url:
+    # The app's URL names the async driver, which migrations cannot use.
+    db_url = db_url.replace("postgresql+asyncpg://", "postgresql://", 1)
     # Escape % for ConfigParser interpolation
     db_url = db_url.replace("%", "%%")
     config.set_main_option("sqlalchemy.url", db_url)

@@ -74,6 +74,12 @@ services:
     build: ./backend
     container_name: spec10x-migrate
     command: alembic upgrade head
+    # Optional settings such as GCP_PROJECT_ID come from backend/.env. The
+    # values below win over it, because they describe these containers.
+    env_file:
+      &backend-env-file
+      - path: ./backend/.env
+        required: false
     environment:
       &backend-env
       DATABASE_URL: postgresql+asyncpg://spec10x:spec10x_local@postgres:5432/spec10x
@@ -92,7 +98,9 @@ services:
       BACKEND_URL: http://localhost:8000
       FRONTEND_URL: http://localhost:3000
       CORS_ORIGINS: http://localhost:3000
-      # Alembic's env.py reads DATABASE_URL and needs the sync driver
+      # The frontend image is built without Firebase, so use the mock dev user
+      FIREBASE_PROJECT_ID: ""
+      GOOGLE_APPLICATION_CREDENTIALS: /run/secrets/gcp-credentials.json
     depends_on:
       postgres:
         condition: service_healthy
@@ -101,7 +109,12 @@ services:
     profiles: ["app"]
     build: ./backend
     container_name: spec10x-backend
+    env_file: *backend-env-file
     environment: *backend-env
+    volumes:
+      &gcp-credentials
+      # Set GCP_CREDENTIALS_FILE to a Google credentials file for AI features
+      - ${GCP_CREDENTIALS_FILE:-/dev/null}:/run/secrets/gcp-credentials.json:ro
     ports:
       - "8000:8000"
     depends_on:
@@ -114,10 +127,14 @@ services:
 
   worker:
     profiles: ["app"]
-    build: ./backend
+    build:
+      context: ./backend
+      dockerfile: Dockerfile.worker # adds ffmpeg, for audio and video
     container_name: spec10x-worker
     command: python -m arq app.workers.worker.WorkerSettings
+    env_file: *backend-env-file
     environment: *backend-env
+    volumes: *gcp-credentials
     depends_on:
       migrate:
         condition: service_completed_successfully
