@@ -30,6 +30,7 @@ gcloud run deploy spec10x-worker --image us-central1-docker.pkg.dev/spec10x/spec
 **Fix:** `GCP_LOCATION` must be set to `global` in the Cloud Run environment variables for preview models.
 - **File:** `app/core/config.py` (Default changed to `global`)
 - **Env:** `GCP_LOCATION=global`
+- **Model:** the preview model has since been retired. The default is now `gemini-3.1-flash-lite` (generally available, also served from `global`). If a service sets `GEMINI_MODEL` explicitly, update it there too.
 
 ### 2. GCS CORS Policy
 **Issue:** Frontend uploads failed due to CORS restrictions.

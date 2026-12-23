@@ -43,37 +43,28 @@ services:
       retries: 5
 
   minio:
-    image: minio/minio:latest
+    # minio/minio and minio/mc were withdrawn from Docker Hub. This is the same
+    # pinned image CI uses, so it cannot move under us.
+    image: bitnamilegacy/minio:2025.7.23
     container_name: spec10x-minio
+    # Root only so the entrypoint can take ownership of volumes created by the
+    # old image; the server itself still runs as an unprivileged user.
+    user: root
     environment:
       MINIO_ROOT_USER: minioadmin
       MINIO_ROOT_PASSWORD: minioadmin
+      # Created on startup, private: the app only ever uses signed URLs.
+      MINIO_DEFAULT_BUCKETS: spec10x-uploads
     ports:
       - "9000:9000"
       - "9001:9001"
     volumes:
-      - miniodata:/data
-    command: server /data --console-address ":9001"
+      - miniodata:/bitnami/minio/data
     healthcheck:
-      test: ["CMD", "mc", "ready", "local"]
+      test: ["CMD", "curl", "-fsS", "http://localhost:9000/minio/health/live"]
       interval: 5s
       timeout: 5s
-      retries: 5
-
-  # Auto-create the uploads bucket on startup
-  minio-setup:
-    image: minio/mc:latest
-    container_name: spec10x-minio-setup
-    depends_on:
-      minio:
-        condition: service_healthy
-    entrypoint: >
-      /bin/sh -c "
-      mc alias set local http://minio:9000 minioadmin minioadmin;
-      mc mb local/spec10x-uploads --ignore-existing;
-      mc anonymous set download local/spec10x-uploads;
-      echo 'Bucket spec10x-uploads created';
-      "
+      retries: 12
 
   # ── Full-stack profile (v1.1 open-source onboarding, US-11-01-01) ──
 
@@ -90,6 +81,8 @@ services:
       REDIS_URL: redis://redis:6379/0
       STORAGE_BACKEND: minio
       MINIO_ENDPOINT: minio:9000
+      # Upload URLs open in the browser, which cannot resolve "minio".
+      MINIO_PUBLIC_ENDPOINT: localhost:9000
       MINIO_ACCESS_KEY: minioadmin
       MINIO_SECRET_KEY: minioadmin
       MINIO_BUCKET: spec10x-uploads

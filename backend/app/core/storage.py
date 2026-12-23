@@ -15,6 +15,21 @@ settings = get_settings()
 
 # MinIO client — initialized lazily
 _minio_client = None
+_minio_signing_client = None
+
+
+def is_user_storage_path(user_id, object_name: str) -> bool:
+    """True if `object_name` is inside this user's own storage prefix.
+
+    Upload paths are issued as "<user_id>/<uuid>/<filename>" but come back from
+    the client, so they must be checked before the file is read or deleted.
+    """
+    prefix = f"{user_id}/"
+    return (
+        object_name.startswith(prefix)
+        and len(object_name) > len(prefix)
+        and ".." not in object_name.split("/")
+    )
 
 
 def _get_minio_client():
@@ -30,6 +45,29 @@ def _get_minio_client():
             secure=settings.minio_use_ssl,
         )
     return _minio_client
+
+
+def _get_minio_signing_client():
+    """Client for signed URLs that a browser will open.
+
+    A signature covers the host name, so the URL has to be signed for the
+    public host rather than rewritten afterwards. Passing the region keeps
+    signing offline: the public host may be unreachable from this process.
+    """
+    global _minio_signing_client
+    if not settings.minio_public_endpoint:
+        return _get_minio_client()
+    if _minio_signing_client is None:
+        from minio import Minio
+
+        _minio_signing_client = Minio(
+            settings.minio_public_endpoint,
+            access_key=settings.minio_access_key,
+            secret_key=settings.minio_secret_key,
+            secure=settings.minio_use_ssl,
+            region=settings.minio_region,
+        )
+    return _minio_signing_client
 
 
 def _get_gcs_client():
@@ -75,7 +113,7 @@ def generate_upload_url(
         Pre-signed upload URL string
     """
     if settings.storage_backend == "minio":
-        client = _get_minio_client()
+        client = _get_minio_signing_client()
         url = client.presigned_put_object(
             bucket_name=settings.minio_bucket,
             object_name=object_name,
@@ -126,7 +164,7 @@ def generate_download_url(
         Pre-signed download URL string
     """
     if settings.storage_backend == "minio":
-        client = _get_minio_client()
+        client = _get_minio_signing_client()
         url = client.presigned_get_object(
             bucket_name=settings.minio_bucket,
             object_name=object_name,
@@ -192,7 +230,7 @@ def download_file(object_name: str, local_path: str) -> str:
 
 
 def delete_file(object_name: str) -> None:
-    """Delete a file from storage."""
+    """Delete a file from storage. A file that is already gone is a success."""
     if settings.storage_backend == "minio":
         client = _get_minio_client()
         client.remove_object(
@@ -204,4 +242,12 @@ def delete_file(object_name: str) -> None:
         client = _get_gcs_client()
         bucket = client.bucket(settings.gcs_bucket)
         blob = bucket.blob(object_name)
-        blob.delete()
+        from google.cloud.exceptions import NotFound
+
+        try:
+            blob.delete()
+        except NotFound:
+            pass
+
+    else:
+        raise ValueError(f"Unknown storage backend: {settings.storage_backend}")

@@ -8,7 +8,7 @@ Run with:
 """
 
 import logging
-from arq import cron
+from arq import Retry, cron, func
 from arq.connections import RedisSettings
 from app.core.config import get_settings
 
@@ -32,6 +32,24 @@ async def process_interview_job(ctx: dict, interview_id: str) -> dict:
     result = await process_interview(interview_id)
     logger.info(f"✅ Processing complete for interview {interview_id}: {result}")
     return result
+
+
+# Backoff is 2, 4, 8, 16, 32, 60, 60 minutes: about three hours of storage
+# downtime, well inside the 24 hours arq keeps a job.
+FILE_DELETION_MAX_TRIES = 8
+
+
+async def delete_stored_files_job(ctx: dict, storage_paths: list[str]) -> dict:
+    """arq job: delete uploaded files whose interviews were deleted."""
+    from app.services.file_deletion import delete_stored_files
+
+    failed = await delete_stored_files(storage_paths)
+    if failed:
+        job_try = ctx.get("job_try", 1)
+        if job_try < FILE_DELETION_MAX_TRIES:
+            raise Retry(defer=min(60 * 2**job_try, 3600))
+        logger.error(f"Gave up deleting {len(failed)} stored file(s): {failed}")
+    return {"deleted": len(storage_paths) - len(failed), "failed": len(failed)}
 
 
 async def scheduled_connector_sync(ctx: dict) -> dict:
@@ -134,7 +152,10 @@ async def scheduled_outcome_notifications(ctx: dict) -> dict:
 class WorkerSettings:
     """arq worker configuration."""
 
-    functions = [process_interview_job]
+    functions = [
+        process_interview_job,
+        func(delete_stored_files_job, max_tries=FILE_DELETION_MAX_TRIES),
+    ]
 
     cron_jobs = [
         # Hourly incremental sync for connected API-token sources

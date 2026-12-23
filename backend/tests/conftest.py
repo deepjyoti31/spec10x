@@ -109,13 +109,31 @@ async def test_user(db_session: AsyncSession):
 AUTH_HEADER = {"Authorization": "Bearer test-token"}
 
 
+async def issue_storage_path(client: AsyncClient, filename: str) -> str:
+    """A server-issued upload path, like the real client uses. Made-up paths
+    are rejected. Only URL signing is stubbed, so no storage server is needed."""
+    with patch(
+        "app.api.interviews.generate_upload_url", return_value="http://storage.test/put"
+    ):
+        response = await client.post(
+            "/api/interviews/upload-url",
+            json={
+                "filename": filename,
+                "content_type": "text/plain",
+                "file_size_bytes": 1024,
+            },
+            headers=AUTH_HEADER,
+        )
+    return response.json()["storage_path"]
+
+
 async def create_test_interview(client: AsyncClient, filename="test.txt", file_hash=None) -> dict:
     """Create an interview via API and return the response data."""
     body = {
         "filename": filename,
         "file_type": "txt",
         "file_size_bytes": 1024,
-        "storage_path": f"test/{uuid.uuid4()}/{filename}",
+        "storage_path": await issue_storage_path(client, filename),
     }
     if file_hash:
         body["file_hash"] = file_hash
