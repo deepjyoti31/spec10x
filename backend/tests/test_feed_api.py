@@ -65,6 +65,7 @@ async def _create_interview_signal(
         storage_path=f"tests/{uuid.uuid4()}.txt",
         status=InterviewStatus.done,
         transcript=quote,
+        created_at=created_at,
     )
     db_session.add(interview)
     await db_session.flush()
@@ -95,7 +96,6 @@ async def _create_interview_signal(
         confidence=0.95,
         theme_suggestion=theme.name,
         sentiment=sentiment,
-        created_at=created_at,
     )
     db_session.add(insight)
     await db_session.flush()

@@ -80,6 +80,9 @@ test.describe('Full loop: specs → tasks → outcomes', () => {
     await expect(page.getByRole('heading', { name: 'Outcomes' })).toBeVisible();
     await expect(page.getByText('Faster onboarding checklist').first()).toBeVisible();
     await expect(page.getByText('Voice volume fell').first()).toBeVisible();
+    // One mention is not a direction
+    await expect(page.getByText('Too few mentions to read')).toBeVisible();
+    await expect(page.getByText('No clear change')).toHaveCount(0);
     // Correlational caution is a trust requirement, not decoration
     await expect(
       page.getByText('supporting evidence, not proven impact').first()

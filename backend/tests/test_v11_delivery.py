@@ -3,7 +3,7 @@ Integration Tests — v1.1 Delivery Integrations (PRD-11-01, EPIC-11-05)
 
 Covers the one-way GitHub Issues export (request-scoped token, per-task
 idempotency, partial-failure retry) and the auto-close outcome
-notifications (fire once, only when the readout leaves too_early).
+notifications (fire once, when the full window has a readable outcome).
 """
 
 from __future__ import annotations
@@ -214,13 +214,13 @@ class TestOutcomeNotifications:
             db_session,
             test_user,
             "Notify Improving Theme",
-            insight_ages_days=[24, 28, 33, 40],
+            insight_ages_days=[31, 35, 40, 47],
         )
         spec = await _create_spec(
             client, mock_genai_client_global, theme, brief_title
         )
         await _walk_to(client, spec["id"], ["in_review", "approved", "in_dev", "shipped"])
-        await _backdate_ship(db_session, spec["id"], days_ago=21)
+        await _backdate_ship(db_session, spec["id"], days_ago=28)
 
         created = await generate_outcome_notifications(db_session)
         await db_session.commit()

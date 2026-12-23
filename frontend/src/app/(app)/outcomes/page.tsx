@@ -29,6 +29,7 @@ const STATE_META: Record<SpecOutcomeState, { label: string; icon: string; color:
   worsening: { label: 'Voice volume rose', icon: 'trending_up', color: '#ffb4ab' },
   flat: { label: 'No clear change', icon: 'trending_flat', color: '#8c909f' },
   too_early: { label: 'Too early to read', icon: 'hourglass_top', color: '#ffd8a8' },
+  insufficient_data: { label: 'Too few mentions to read', icon: 'help', color: '#8c909f' },
   unavailable: { label: 'Theme no longer exists', icon: 'link_off', color: '#8c909f' },
 };
 
