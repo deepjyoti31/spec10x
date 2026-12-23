@@ -723,7 +723,8 @@ class SpecOutcomeResponse(BaseModel):
     theme_id: Optional[uuid.UUID] = None
     theme_name: str
     shipped_at: datetime
-    state: str  # "improving" | "worsening" | "flat" | "too_early" | "unavailable"
+    # "improving" | "worsening" | "flat" | "too_early" | "insufficient_data" | "unavailable"
+    state: str
     pre_counts: list[int] = []   # weekly voice-signal volume, 4 weeks before ship (oldest first)
     post_counts: list[int] = []  # weekly voice-signal volume, elapsed weeks after ship (oldest first)
     pre_weekly_avg: Optional[float] = None

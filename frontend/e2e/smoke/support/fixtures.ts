@@ -471,5 +471,17 @@ export const SPEC_OUTCOMES = {
       pre_weekly_avg: 4.0,
       post_weekly_avg: 1.0,
     },
+    {
+      spec_id: 'spec-shipped-2',
+      title: 'Bulk invite flow',
+      theme_id: 'theme-2',
+      theme_name: 'Team setup',
+      shipped_at: '2026-06-13T09:00:00Z',
+      state: 'insufficient_data',
+      pre_counts: [0, 1, 0, 0],
+      post_counts: [0, 0, 0, 0],
+      pre_weekly_avg: 0.2,
+      post_weekly_avg: 0.0,
+    },
   ],
 };

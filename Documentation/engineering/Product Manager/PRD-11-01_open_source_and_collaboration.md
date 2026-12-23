@@ -74,7 +74,7 @@ The open-source pivot replaces "prove the wedge with pilots" with "make stranger
 | `D-11-02` | Invites are **explicit-accept** by email match. Nobody's active context changes without their own action; switching back to your personal workspace is always available. |
 | `D-11-03` | The GitHub token is **request-scoped**: used for the one export call, never persisted, never logged, never echoed back. |
 | `D-11-04` | The MCP server is read-mostly: its only mutation is `mark_spec_shipped`, which reuses the exact first-ship stamping rule (`D-10-06`). |
-| `D-11-05` | Outcome notifications fire **once per spec**, only when the state first leaves `too_early` into a readable state; `unavailable` never notifies. |
+| `D-11-05` | Outcome notifications fire **once per spec**, only when the state first leaves `too_early` into a readable state; `unavailable` never notifies. Amended Dec 23, 2026: fires only once all 4 post-ship weeks have elapsed, so an early swing cannot use up the single notification; `insufficient_data` never notifies. |
 | `D-11-06` | CI always runs against a **fresh database** — the slow-dev-DB failure class cannot exist in CI. |
 
 ## Key Requirements

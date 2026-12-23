@@ -119,8 +119,8 @@ async def scheduled_connector_sync(ctx: dict) -> dict:
 
 
 async def scheduled_outcome_notifications(ctx: dict) -> dict:
-    """Daily cron — notify spec owners the first time a shipped spec's
-    outcome readout leaves `too_early` (v1.1 auto-close loop, D-11-05).
+    """Daily cron: notify spec owners once a shipped spec's full post-ship
+    window has elapsed with a readable outcome (v1.1 auto-close loop, D-11-05).
     Idempotent via the `outcome_notified_at` stamp."""
     from app.core.database import get_session_factory
     from app.services.outcomes import generate_outcome_notifications

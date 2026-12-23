@@ -81,6 +81,7 @@ async def _create_theme_with_evidence(
         storage_path=f"tests/{uuid.uuid4()}.txt",
         status=InterviewStatus.done,
         transcript="Some transcript text.",
+        created_at=datetime.now(timezone.utc) - timedelta(days=days_old),
     )
     db_session.add(interview)
     await db_session.flush()
@@ -97,7 +98,6 @@ async def _create_theme_with_evidence(
                 confidence=0.9,
                 theme_suggestion=theme.name,
                 sentiment="negative",
-                created_at=datetime.now(timezone.utc) - timedelta(days=days_old),
             )
         )
     await db_session.flush()

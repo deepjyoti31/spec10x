@@ -42,20 +42,21 @@ async def _create_theme_with_dated_insights(
     db_session.add(theme)
     await db_session.flush()
 
-    interview = Interview(
-        user_id=test_user.id,
-        filename=f"{uuid.uuid4()}.txt",
-        file_type=FileType.txt,
-        file_size_bytes=10,
-        storage_path=f"tests/{uuid.uuid4()}.txt",
-        status=InterviewStatus.done,
-        transcript="Some transcript text.",
-    )
-    db_session.add(interview)
-    await db_session.flush()
-
+    # One interview per insight: signals are dated by the interview.
     now = datetime.now(timezone.utc)
     for index, age_days in enumerate(insight_ages_days):
+        interview = Interview(
+            user_id=test_user.id,
+            filename=f"{uuid.uuid4()}.txt",
+            file_type=FileType.txt,
+            file_size_bytes=10,
+            storage_path=f"tests/{uuid.uuid4()}.txt",
+            status=InterviewStatus.done,
+            transcript="Some transcript text.",
+            created_at=now - timedelta(days=age_days),
+        )
+        db_session.add(interview)
+        await db_session.flush()
         db_session.add(
             Insight(
                 user_id=test_user.id,
@@ -67,7 +68,6 @@ async def _create_theme_with_dated_insights(
                 confidence=0.9,
                 theme_suggestion=theme.name,
                 sentiment="negative",
-                created_at=now - timedelta(days=age_days),
             )
         )
     await db_session.flush()

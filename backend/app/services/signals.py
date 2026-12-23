@@ -193,6 +193,23 @@ def _parse_occurred_at(value: datetime | str | None) -> datetime:
     return datetime.now(timezone.utc)
 
 
+def interview_occurred_at(interview: Interview) -> datetime:
+    """When the customer spoke: the synced meeting's date, else the upload time.
+
+    Never ``Insight.created_at``: re-analysis recreates insights, so dating by
+    it would present old evidence as if it had just been said.
+    """
+    meeting_date = (interview.metadata_json or {}).get("meeting_date")
+    if isinstance(meeting_date, str):
+        try:
+            return _ensure_aware(
+                datetime.fromisoformat(meeting_date.replace("Z", "+00:00"))
+            )
+        except ValueError:
+            pass
+    return interview.created_at
+
+
 def _normalized_signal_candidates(signal: Signal | NormalizedSignal) -> list[str]:
     metadata = signal.metadata_json or {}
     candidates = [
@@ -437,6 +454,7 @@ async def sync_interview_signals_for_interview(
         return 0
 
     workspace = await _get_default_workspace_for_user_id(db, interview.user_id)
+    occurred_at = interview_occurred_at(interview)
     speakers_by_id = {speaker.id: speaker for speaker in interview.speakers}
     insights_by_id = {insight.id: insight for insight in interview.insights}
     active_insights = {
@@ -493,7 +511,7 @@ async def sync_interview_signals_for_interview(
                 source_type=SourceType.interview,
                 provider=NATIVE_PROVIDER,
                 signal_kind=SignalKind.insight,
-                occurred_at=insight.created_at,
+                occurred_at=occurred_at,
                 title=insight.title,
                 content_text=insight.quote,
                 author_or_speaker=speaker.name if speaker and speaker.name else (
@@ -507,7 +525,7 @@ async def sync_interview_signals_for_interview(
             )
             db.add(signal_row)
         else:
-            signal_row.occurred_at = insight.created_at
+            signal_row.occurred_at = occurred_at
             signal_row.title = insight.title
             signal_row.content_text = insight.quote
             signal_row.author_or_speaker = speaker.name if speaker and speaker.name else (
