@@ -23,6 +23,28 @@ gcloud run deploy spec10x-worker --image us-central1-docker.pkg.dev/spec10x/spec
 
 ---
 
+## Check the Setup
+
+Run the setup check as a one-off job after deploying. Give it the same image,
+service account, VPC connector and environment variables as the worker, because
+those decide whether the app has the permissions it needs:
+
+```bash
+gcloud run jobs deploy spec10x-setup-check \
+  --image us-central1-docker.pkg.dev/spec10x/spec10x-repo/worker:v1 \
+  --region us-central1 \
+  --service-account YOUR_WORKER_SERVICE_ACCOUNT \
+  --vpc-connector spec10x-vpc-connector \
+  --env-vars-file worker-env.yaml \
+  --command python \
+  --args=-m,app.scripts.check_setup \
+  --execute-now --wait
+```
+
+The results are in the job's logs. The job fails if something needs fixing.
+
+---
+
 ## 🛠️ Critical Fixes & Configurations
 
 ### 1. Gemini AI Model Location

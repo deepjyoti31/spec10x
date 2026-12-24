@@ -184,6 +184,27 @@ npm install
 npm run dev
 ```
 
+### Checking your setup
+
+Before you go live, or whenever something does not work, let Spec10x test its own
+settings:
+
+```bash
+cd backend
+python -m app.scripts.check_setup
+```
+
+It tries the database, queue and worker, login, file storage, AI analysis,
+transcription and Ask the way the app uses them, and says how to fix what does
+not work. It leaves nothing behind and makes six small model calls
+(`--skip-ai` leaves those out). With Docker Compose, run it in the worker:
+
+```bash
+docker compose exec worker python -m app.scripts.check_setup
+```
+
+For Google Cloud, see `Documentation/releases/future_deployment_guide.md`.
+
 ### Cleaning up old uploads
 
 Deleting an interview once left its uploaded file in storage. To find files that

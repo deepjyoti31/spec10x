@@ -207,7 +207,8 @@ class TestFeedApi:
         )
         await db_session.commit()
 
-        response = await client.get("/api/feed", headers=AUTH_HEADER)
+        # Tests share one user, so its signals can fill more than a default page.
+        response = await client.get("/api/feed?limit=500", headers=AUTH_HEADER)
         assert response.status_code == 200
         rows = response.json()
         titles = [row["title"] for row in rows]
